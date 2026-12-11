@@ -1,0 +1,80 @@
+package com.mcstudio.bridge.net;
+
+import com.mcstudio.bridge.protocol.C2SPacket;
+import com.mcstudio.bridge.protocol.PacketCodec;
+import com.mcstudio.bridge.protocol.Protocol;
+import com.mcstudio.bridge.protocol.ProtocolException;
+import com.mcstudio.bridge.protocol.S2CPacket;
+
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+
+/** Decodes binary frames into packets and answers them. Runs on a Netty worker thread. */
+final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFrame> {
+    private final BridgeServer server;
+
+    BridgeFrameHandler(BridgeServer server) {
+        this.server = server;
+    }
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+        if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete) {
+            server.registerClient(ctx.channel());
+            BridgeServer.logger().info("Dashboard connected from {}", ctx.channel().remoteAddress());
+        }
+        super.userEventTriggered(ctx, evt);
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext ctx, WebSocketFrame frame) {
+        if (!(frame instanceof BinaryWebSocketFrame)) {
+            send(ctx, new S2CPacket.Error(Protocol.ERR_UNSUPPORTED_FRAME, "only binary frames are supported"));
+            return;
+        }
+        C2SPacket packet;
+        try {
+            packet = PacketCodec.decodeC2S(ByteBufUtil.getBytes(frame.content()));
+        } catch (ProtocolException e) {
+            send(ctx, new S2CPacket.Error(e.code(), e.getMessage()));
+            return;
+        }
+        switch (packet) {
+            case C2SPacket.SetHeadRot rotation -> server.state().submitRotation(rotation);
+            case C2SPacket.Ping ping -> send(ctx, new S2CPacket.Pong(ping.clientTime()));
+            case C2SPacket.Hello hello -> {
+                if (hello.protocolVersion() != Protocol.VERSION) {
+                    send(ctx, new S2CPacket.Error(Protocol.ERR_PROTOCOL_MISMATCH,
+                            "mod speaks protocol " + Protocol.VERSION + ", client sent " + hello.protocolVersion()))
+                            .addListener(ChannelFutureListener.CLOSE);
+                    return;
+                }
+                BridgeServer.logger().info("Dashboard says hello: {}", hello.clientName());
+                send(ctx, new S2CPacket.Welcome(Protocol.VERSION, server.modVersion(), server.side()));
+            }
+        }
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        BridgeServer.logger().info("Dashboard disconnected from {}", ctx.channel().remoteAddress());
+        super.channelInactive(ctx);
+    }
+
+    @Override
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        BridgeServer.logger().warn("Bridge connection error, closing {}", ctx.channel().remoteAddress(), cause);
+        ctx.close();
+    }
+
+    private static ChannelFuture send(ChannelHandlerContext ctx, S2CPacket packet) {
+        return ctx.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(PacketCodec.encodeS2C(packet))));
+    }
+}

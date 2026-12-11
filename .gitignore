@@ -22,3 +22,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Gradle / Minecraft dev runtime
+.gradle/
+mod/run/
+mod/runs/
+mod/repo/

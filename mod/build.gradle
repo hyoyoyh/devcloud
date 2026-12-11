@@ -1,0 +1,119 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+    id 'idea'
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+// Mojang ships Java 21 to end users in 1.21.1, so mods should target Java 21.
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        configureEach {
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    // Netty core (buffer/transport/handler/codec) already ships with Minecraft.
+    // Only the HTTP/WebSocket codec is missing, and it must match the bundled Netty version.
+    implementation "io.netty:netty-codec-http:${netty_version}"
+    additionalRuntimeClasspath "io.netty:netty-codec-http:${netty_version}"
+    jarJar("io.netty:netty-codec-http") {
+        transitive = false
+        // Without "prefer", the range resolves to the newest 4.1.x, which would not match Minecraft's Netty core.
+        version { strictly "[${netty_version},4.2)"; prefer netty_version }
+    }
+
+    implementation "org.msgpack:msgpack-core:${msgpack_version}"
+    additionalRuntimeClasspath "org.msgpack:msgpack-core:${msgpack_version}"
+    jarJar("org.msgpack:msgpack-core") {
+        transitive = false
+        version { strictly "[${msgpack_version},0.10)"; prefer msgpack_version }
+    }
+
+    testImplementation platform("org.junit:junit-bom:${junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // Minecraft provides SLF4J in game; plain JUnit runs (and runStandaloneBridge) need their own copy.
+    testRuntimeOnly "org.slf4j:slf4j-simple:${slf4j_version}"
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+// Runs the bridge WebSocket server without Minecraft (mock game side) for web dashboard development.
+tasks.register('runStandaloneBridge', JavaExec) {
+    group = 'mcstudio'
+    description = 'Starts the bridge WebSocket server on 127.0.0.1:25580 without Minecraft.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.mcstudio.bridge.dev.StandaloneBridge'
+    standardInput = System.in
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}
