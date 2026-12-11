@@ -1,3 +1,9 @@
+# Project: MC-Studio Bridge
+- **Architecture:** Monorepo with `/mod` (Minecraft NeoForge 1.21+, Java 21) and `/web` (React, TypeScript, Vite, Three.js).
+- **Core Rule:** Do NOT implement heavy math (IK, Bezier interpolation) or UI in Java. Java handles ONLY Netty WebSocket server, PoseStack rendering, and offscreen FBO capture.
+- **Protocol:** Use binary MessagePack over WebSocket (`localhost:25580`) for 60fps transform sync. Avoid JSON for high-frequency pose updates.
+- **Model Format:** Support Blockbench `.bbmodel` exclusively for Phase 1-2.
+
 # Auto-Start Instructions for Claude Code
 
 You are working in a DevCloud environment connected to GitHub. When this session starts (or after `/clear`), you MUST automatically perform the following bootstrap sequence without waiting for user instructions:
