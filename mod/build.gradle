@@ -34,10 +34,6 @@ neoForge {
         client {
             client()
         }
-        server {
-            server()
-            programArgument '--nogui'
-        }
         configureEach {
             logLevel = org.slf4j.event.Level.INFO
         }
@@ -73,6 +69,7 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     // Minecraft provides SLF4J in game; plain JUnit runs (and runStandaloneBridge) need their own copy.
     testRuntimeOnly "org.slf4j:slf4j-simple:${slf4j_version}"
+    testRuntimeOnly "com.google.code.gson:gson:${gson_version}"
 }
 
 tasks.named('test', Test).configure {

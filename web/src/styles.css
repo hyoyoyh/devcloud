@@ -45,7 +45,7 @@ select, button {
 button:disabled { opacity: 0.5; }
 .toggle { display: inline-flex; align-items: center; gap: 6px; }
 
-.axis { display: grid; grid-template-columns: 80px 1fr 70px; align-items: center; gap: 12px; margin: 10px 0; }
+.axis { display: grid; grid-template-columns: 70px 1fr 70px; align-items: center; gap: 12px; margin: 10px 0; }
 .axis.ignored { opacity: 0.45; }
 .axis-label { font-weight: 600; }
 .axis-value { text-align: right; font-variant-numeric: tabular-nums; }
@@ -59,3 +59,20 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .tile-tone { font-size: 12px; margin-top: 4px; color: var(--text-secondary); }
 .tone-good::first-letter { color: var(--good); }
 .tone-warning::first-letter { color: var(--warning); }
+
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+.chip { padding: 4px 10px; border-radius: 999px; font-size: 13px; }
+.chip.edited { border-color: var(--text-secondary); }
+.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip-add { display: inline-flex; gap: 6px; margin-left: 4px; }
+.chip-add input, .model-input {
+  background: var(--surface-2); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px;
+}
+.chip-add input { width: 130px; }
+.model-input { flex: 1; min-width: 200px; }
+.model-input[aria-invalid='true'] { border-color: var(--critical); }
+.invalid { color: var(--text-primary); }
+.target-desc { margin: 10px 0 0; }
+code { font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }

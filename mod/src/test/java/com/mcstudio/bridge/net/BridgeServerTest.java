@@ -11,7 +11,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -22,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.protocol.C2SPacket;
 import com.mcstudio.bridge.protocol.PacketCodec;
 import com.mcstudio.bridge.protocol.Protocol;
@@ -31,13 +35,14 @@ import com.mcstudio.bridge.state.BridgeState;
 
 class BridgeServerTest {
     private BridgeState state;
+    private final List<C2SPacket> received = new CopyOnWriteArrayList<>();
     private BridgeServer server;
     private int port;
 
     @BeforeEach
     void startServer() throws Exception {
         state = new BridgeState();
-        server = new BridgeServer("127.0.0.1", 0, state, "test-version", "test");
+        server = new BridgeServer("127.0.0.1", 0, state, received::add, "test-version", "test");
         port = server.start().get(5, TimeUnit.SECONDS);
     }
 
@@ -56,43 +61,49 @@ class BridgeServerTest {
         client.send(new C2SPacket.Ping(123.5));
         assertEquals(new S2CPacket.Pong(123.5), client.next(S2CPacket.Pong.class));
 
-        C2SPacket.SetHeadRot rot = new C2SPacket.SetHeadRot(7, Target.ARMOR_STAND, 10f, 20f, 30f);
-        client.send(rot);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-        while (!rot.equals(state.latestRotation()) && System.nanoTime() < deadline) {
-            Thread.sleep(5);
-        }
-        assertEquals(rot, state.latestRotation());
+        C2SPacket.SetBones bones = new C2SPacket.SetBones(7, Target.SELECTED,
+                Map.of("head", BoneTransform.rotation(10f, 20f, 30f)));
+        C2SPacket.SetModel model = new C2SPacket.SetModel(Target.PLAYER, "bbmodel:dragon");
+        client.send(bones);
+        client.send(model);
+        awaitReceived(2);
+        assertEquals(List.of(bones, model), received);
 
         // STATUS is broadcast at 10 Hz and reflects what the game side reports.
         state.markApplied(7);
-        state.setTargetFound(true);
+        state.setTarget(true, "Studio Actor");
         S2CPacket.Status status;
         do {
             status = client.next(S2CPacket.Status.class);
         } while (status.lastAppliedSeq() != 7);
         assertTrue(status.targetFound());
+        assertEquals("Studio Actor", status.targetDesc());
         client.close();
     }
 
-    @Test
-    void latestRotationWins() throws Exception {
-        TestClient client = TestClient.connect(port, null);
-        for (int seq = 1; seq <= 200; seq++) {
-            client.send(new C2SPacket.SetHeadRot(seq, Target.ARMOR_STAND, seq, 0, 0));
-        }
+    private void awaitReceived(int count) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-        while ((state.latestRotation() == null || state.latestRotation().seq() != 200) && System.nanoTime() < deadline) {
+        while (received.size() < count && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
-        assertEquals(200, state.latestRotation().seq());
+    }
+
+    @Test
+    void poseStreamArrivesInOrder() throws Exception {
+        TestClient client = TestClient.connect(port, null);
+        for (int seq = 1; seq <= 200; seq++) {
+            client.send(new C2SPacket.SetHeadRot(seq, Target.SELECTED, seq, 0, 0));
+        }
+        awaitReceived(200);
+        assertEquals(200, received.size());
+        assertEquals(200, ((C2SPacket.SetHeadRot) received.get(199)).seq());
         client.close();
     }
 
     @Test
     void protocolMismatchIsRejected() throws Exception {
         TestClient client = TestClient.connect(port, null);
-        client.send(new C2SPacket.Hello(99, "future-client"));
+        client.send(new C2SPacket.Hello(1, "phase1-client"));
         S2CPacket.Error error = client.next(S2CPacket.Error.class);
         assertEquals(Protocol.ERR_PROTOCOL_MISMATCH, error.code());
         assertTrue(client.closed.get(2, TimeUnit.SECONDS));

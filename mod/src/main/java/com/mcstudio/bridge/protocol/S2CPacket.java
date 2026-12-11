@@ -8,7 +8,9 @@ public sealed interface S2CPacket {
     record Pong(double clientTime) implements S2CPacket {
     }
 
-    record Status(long lastAppliedSeq, int rxHz, int applyHz, boolean targetFound) implements S2CPacket {
+    /** {@code targetDesc} describes what {@link Target#SELECTED} currently points at (e.g. "Studio Actor"). */
+    record Status(long lastAppliedSeq, int rxHz, int applyHz, boolean targetFound, String targetDesc)
+            implements S2CPacket {
     }
 
     record Error(int code, String message) implements S2CPacket {

@@ -28,14 +28,18 @@ export function StatsPanel({ snapshot, sending }: { snapshot: BridgeSnapshot; se
       <div className="tiles">
         <Tile testId="tx-hz" label="웹 송신" value={String(snapshot.txHz)} unit="Hz" tone={sending ? hzTone(snapshot.txHz) : undefined} />
         <Tile testId="rx-hz" label="모드 수신" value={s ? String(s.rxHz) : dash} unit="Hz" tone={s && sending ? hzTone(s.rxHz) : undefined} />
-        <Tile testId="apply-hz" label="게임 적용" value={s ? String(s.applyHz) : dash} unit="Hz" tone={s && sending ? hzTone(s.applyHz) : undefined} />
+        <Tile testId="apply-hz" label="렌더 반영" value={s ? String(s.applyHz) : dash} unit="Hz" tone={s && sending ? hzTone(s.applyHz) : undefined} />
         <Tile testId="rtt" label="왕복 지연 (RTT)" value={snapshot.rttMs !== null ? snapshot.rttMs.toFixed(1) : dash} unit="ms" />
-        <Tile testId="seq-lag" label="seq 차이 (송신−적용)" value={lag !== null ? String(lag) : dash} />
-        <Tile testId="target" label="대상 엔티티" value={s ? (s.targetFound ? '찾음' : '없음') : dash} />
+        <Tile testId="seq-lag" label="seq 차이 (송신−반영)" value={lag !== null ? String(lag) : dash} />
+        <Tile testId="target" label="선택된 엔티티" value={s ? (s.targetFound ? '로드됨' : '없음') : dash} />
       </div>
+      <p className="muted small target-desc" data-testid="target-desc">
+        {s?.targetDesc ? `선택: ${s.targetDesc}` : '선택 정보 없음'}
+      </p>
       <p className="muted small">
-        웹 송신, 모드 수신, 게임 적용이 모두 60Hz 근처이고 seq 차이가 0~2라면 지연 없이 동기화되고 있는 것입니다.
-        게임 적용 Hz는 게임 FPS를 넘을 수 없습니다. 프레임 건너뜀(소켓 적체): {snapshot.droppedFrames}
+        웹 송신, 모드 수신, 렌더 반영이 모두 60Hz 근처이고 seq 차이가 0~2라면 지연 없이 동기화되고 있는 것입니다.
+        렌더 반영 Hz는 대상이 화면에 그려질 때만 올라갑니다 (내 플레이어는 F5 3인칭). 프레임 건너뜀(소켓 적체):{' '}
+        {snapshot.droppedFrames}
       </p>
     </section>
   );

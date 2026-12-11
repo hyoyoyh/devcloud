@@ -1,10 +1,10 @@
 package com.mcstudio.bridge.protocol;
 
-/** Entity that a {@link C2SPacket.SetHeadRot} drives. */
+/** Entity that a pose packet drives. Resolved to a UUID on the client. */
 public enum Target {
-    /** Nearest armor stand (one named {@code mcsb} wins). Supports full X/Y/Z head pose. */
-    ARMOR_STAND(0),
-    /** The local player. X = pitch, Y = yaw, Z is ignored. */
+    /** The entity picked with {@code /mcsb select} (or the actor last spawned with {@code /mcsb actor spawn}). */
+    SELECTED(0),
+    /** The local player. */
     PLAYER(1);
 
     private final int id;

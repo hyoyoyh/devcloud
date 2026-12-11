@@ -5,13 +5,19 @@ package com.mcstudio.bridge.protocol;
  * Every WebSocket binary frame carries exactly one MessagePack array: {@code [type, ...fields]}.
  */
 public final class Protocol {
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     public static final int DEFAULT_PORT = 25580;
 
     // C2S (web -> mod)
     public static final int C2S_HELLO = 0x01;
     public static final int C2S_PING = 0x02;
+    /** v1 compatibility: same as SET_BONES with a single {@code head} rotation. */
     public static final int C2S_SET_HEAD_ROT = 0x10;
+    public static final int C2S_SET_BONES = 0x11;
+    public static final int C2S_SET_MODEL = 0x12;
+    public static final int C2S_RESET_POSE = 0x13;
+
+    public static final int MAX_BONES_PER_PACKET = 64;
 
     // S2C (mod -> web)
     public static final int S2C_WELCOME = 0x81;

@@ -27,7 +27,7 @@ import io.netty.util.concurrent.ScheduledFuture;
 
 /**
  * Localhost-only WebSocket server. All work runs on Netty daemon threads, so neither {@link #start()} nor
- * packet handling ever blocks a game thread; the game reads results through {@link BridgeState}.
+ * packet handling ever blocks a game thread. Pose packets go straight to the {@link PoseSink}.
  */
 public final class BridgeServer {
     private static final Logger LOGGER = LoggerFactory.getLogger("MC-Studio Bridge");
@@ -36,6 +36,7 @@ public final class BridgeServer {
     private final String host;
     private final int port;
     private final BridgeState state;
+    private final PoseSink poseSink;
     private final String modVersion;
     private final String side;
 
@@ -44,10 +45,11 @@ public final class BridgeServer {
     private ChannelGroup clients;
     private Channel serverChannel;
 
-    public BridgeServer(String host, int port, BridgeState state, String modVersion, String side) {
+    public BridgeServer(String host, int port, BridgeState state, PoseSink poseSink, String modVersion, String side) {
         this.host = host;
         this.port = port;
         this.state = state;
+        this.poseSink = poseSink;
         this.modVersion = modVersion;
         this.side = side;
     }
@@ -134,7 +136,8 @@ public final class BridgeServer {
             return;
         }
         S2CPacket.Status status = new S2CPacket.Status(
-                Math.max(0, state.lastAppliedSeq()), state.rxHz(), state.applyHz(), state.targetFound());
+                Math.max(0, state.lastAppliedSeq()), state.rxHz(), state.applyHz(), state.targetFound(),
+                state.targetDesc());
         // ChannelGroup duplicates the buffer per channel, so one encode serves every client.
         clients.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(PacketCodec.encodeS2C(status))));
     }
@@ -143,6 +146,10 @@ public final class BridgeServer {
 
     BridgeState state() {
         return state;
+    }
+
+    PoseSink poseSink() {
+        return poseSink;
     }
 
     String modVersion() {

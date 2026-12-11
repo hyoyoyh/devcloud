@@ -47,7 +47,10 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
             return;
         }
         switch (packet) {
-            case C2SPacket.SetHeadRot rotation -> server.state().submitRotation(rotation);
+            case C2SPacket.SetHeadRot rot -> receivePose(rot);
+            case C2SPacket.SetBones bones -> receivePose(bones);
+            case C2SPacket.SetModel model -> server.poseSink().accept(model);
+            case C2SPacket.ResetPose reset -> server.poseSink().accept(reset);
             case C2SPacket.Ping ping -> send(ctx, new S2CPacket.Pong(ping.clientTime()));
             case C2SPacket.Hello hello -> {
                 if (hello.protocolVersion() != Protocol.VERSION) {
@@ -60,6 +63,12 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
                 send(ctx, new S2CPacket.Welcome(Protocol.VERSION, server.modVersion(), server.side()));
             }
         }
+    }
+
+    /** Streaming pose updates count toward rxHz; model changes and resets are one-off commands. */
+    private void receivePose(C2SPacket packet) {
+        server.state().recordReceived();
+        server.poseSink().accept(packet);
     }
 
     @Override

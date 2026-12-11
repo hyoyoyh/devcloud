@@ -2,8 +2,12 @@ import {
   decodeS2C,
   encodeHello,
   encodePing,
-  encodeSetHeadRot,
+  encodeResetPose,
+  encodeSetBones,
+  encodeSetModel,
+  type Bone,
   type BridgeError,
+  type Frame,
   type Status,
   type Target,
   type Welcome,
@@ -17,7 +21,7 @@ export interface BridgeSnapshot {
   status: Status | null;
   lastError: BridgeError | null;
   rttMs: number | null;
-  /** SET_HEAD_ROT packets actually sent during the last second. */
+  /** SET_BONES packets actually sent during the last second. */
   txHz: number;
   lastSentSeq: number;
   /** Frames skipped because the socket still had unsent data (latest-wins on the web side too). */
@@ -91,8 +95,8 @@ export class BridgeClient {
     return () => this.openHandlers.delete(handler);
   }
 
-  /** @returns false if the frame was not sent (not connected, or socket backed up). */
-  sendHeadRotation(target: Target, x: number, y: number, z: number): boolean {
+  /** Streams bone transforms. @returns false if not sent (not connected, or socket backed up). */
+  sendBones(target: Target, bones: ReadonlyArray<readonly [string, Bone]>): boolean {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
@@ -100,10 +104,25 @@ export class BridgeClient {
       return false;
     }
     this.seq = this.seq >= 0xffffffff ? 1 : this.seq + 1;
-    ws.send(encodeSetHeadRot(this.seq, target, x, y, z));
+    ws.send(encodeSetBones(this.seq, target, bones));
     this.txCount++;
     // lastSentSeq is read by the stats panel; updating it at 60 Hz would re-render needlessly,
     // so it is published together with the 10 Hz STATUS packets instead.
+    return true;
+  }
+
+  /** One-off commands are never dropped for backpressure. */
+  sendModel(target: Target, modelId: string): boolean {
+    return this.sendCommand(encodeSetModel(target, modelId));
+  }
+
+  sendReset(target: Target): boolean {
+    return this.sendCommand(encodeResetPose(target));
+  }
+
+  private sendCommand(frame: Frame): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(frame);
     return true;
   }
 

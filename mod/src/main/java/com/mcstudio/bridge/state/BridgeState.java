@@ -1,26 +1,15 @@
 package com.mcstudio.bridge.state;
 
-import java.util.concurrent.atomic.AtomicReference;
-
-import com.mcstudio.bridge.protocol.C2SPacket;
-
-/**
- * Hand-off point between the Netty I/O threads and the game threads.
- * <p>
- * Only the most recent rotation is kept (latest-wins): if the game renders slower than packets arrive,
- * stale values are simply overwritten instead of queueing up and adding latency.
- */
+/** Bridge statistics shared by the Netty threads (writers of rx) and the render thread (writer of apply). */
 public final class BridgeState {
-    private final AtomicReference<C2SPacket.SetHeadRot> latestRotation = new AtomicReference<>();
     private final RateCounter rxRate = new RateCounter();
     private final RateCounter applyRate = new RateCounter();
     private volatile long lastAppliedSeq = -1;
     private volatile boolean targetFound;
+    private volatile String targetDesc = "";
 
-    // ---------------------------------------------------------------- Netty side
-
-    public void submitRotation(C2SPacket.SetHeadRot rotation) {
-        latestRotation.set(rotation);
+    /** A pose packet arrived from the dashboard. */
+    public void recordReceived() {
         rxRate.increment();
     }
 
@@ -30,16 +19,13 @@ public final class BridgeState {
         applyRate.roll();
     }
 
-    // ---------------------------------------------------------------- game side
-
-    /** @return the newest rotation received, or {@code null} if none has arrived yet. */
-    public C2SPacket.SetHeadRot latestRotation() {
-        return latestRotation.get();
-    }
-
-    /** Records that {@code seq} reached the game. Counts toward applyHz only the first time a seq is seen. */
+    /**
+     * Records that {@code seq} reached the screen. Only seqs newer than the last one count toward applyHz, so
+     * several posed entities on screen (each holding an older seq) are not counted again every frame.
+     * Called from the render thread only.
+     */
     public boolean markApplied(long seq) {
-        if (seq == lastAppliedSeq) {
+        if (lastAppliedSeq >= 0 && !isNewer(seq, lastAppliedSeq)) {
             return false;
         }
         lastAppliedSeq = seq;
@@ -47,11 +33,16 @@ public final class BridgeState {
         return true;
     }
 
-    public void setTargetFound(boolean targetFound) {
-        this.targetFound = targetFound;
+    /** uint32 serial-number comparison (RFC 1982), so the wrap from 2^32-1 to 1 still counts as newer. */
+    static boolean isNewer(long seq, long than) {
+        long diff = (seq - than) & 0xFFFF_FFFFL;
+        return diff != 0 && diff < 0x8000_0000L;
     }
 
-    // ---------------------------------------------------------------- stats
+    public void setTarget(boolean found, String description) {
+        this.targetFound = found;
+        this.targetDesc = description;
+    }
 
     public long lastAppliedSeq() {
         return lastAppliedSeq;
@@ -67,5 +58,9 @@ public final class BridgeState {
 
     public boolean targetFound() {
         return targetFound;
+    }
+
+    public String targetDesc() {
+        return targetDesc;
     }
 }
