@@ -1,6 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { boneNames } from './bbmodel/parser';
 import { loadBbModelFile, type LoadedFile } from './bbmodel/loadFile';
+import { CameraPanel } from './components/CameraPanel';
+import { CameraPip } from './components/CameraPip';
+import type { CameraOverlayState } from './components/cameraOverlay';
+import { ProjectBar } from './components/ProjectBar';
 import { ConnectionStatus } from './components/ConnectionStatus';
 import { IK_CHAIN_MAX, IK_CHAIN_MIN, IkPanel } from './components/IkPanel';
 import { ModelLoader } from './components/ModelLoader';
@@ -13,8 +17,22 @@ import { useBridge } from './hooks/useBridge';
 import { useFileDrop } from './hooks/useFileDrop';
 import { sinePose, usePoseLoop, type PoseGenerator, type PoseMap } from './hooks/usePoseLoop';
 import { useTimelinePlayer } from './hooks/useTimelinePlayer';
+import { useVirtualCameraSync } from './hooks/useVirtualCameraSync';
+import { loadProject, PROJECT_EXT, projectNameFromFileName, saveProject } from './project/project';
 import { BridgeClient } from './net/BridgeClient';
-import { BONE_NAME, DEFAULT_URL, IDENTITY_BONE, Target, type Bone } from './protocol/packets';
+import { BONE_NAME, DEFAULT_URL, IDENTITY_BONE, Target, type Bone, type CameraPose } from './protocol/packets';
+import {
+  CAMERA_TRACK,
+  deleteCameraKey,
+  emptyCameraTrack,
+  lastCameraFrame,
+  moveCameraKey,
+  sampleCamera,
+  sceneFrame,
+  setCameraInterp,
+  setCameraKey,
+  type CameraTrack,
+} from './timeline/camera';
 import { ikChain as buildIkChain, maxRotated } from './ik/chain';
 import {
   deleteKey,
@@ -50,11 +68,20 @@ export default function App() {
   // Read by the viewer every animation frame and by the reconnect handler below.
   const poseRef = useRef(pose);
   poseRef.current = pose;
-  const live = useRef({ file, target, playing: false, frame: 0 });
+  const live = useRef({ file, target, playing: false, frame: 0, length: 0, camera: emptyCameraTrack() });
   live.current.file = file;
   live.current.target = target;
 
   const [timeline, setTimeline] = useState<TimelineData>(emptyTimeline);
+  const [camera, setCamera] = useState<CameraTrack>(emptyCameraTrack);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [streamOn, setStreamOn] = useState(true);
+  const [lastSnapshot, setLastSnapshot] = useState<{ frame: number; pose: CameraPose } | null>(null);
+  const [projectName, setProjectName] = useState('mcstudio-project');
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectMessage, setProjectMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  live.current.length = timeline.length;
+  live.current.camera = camera;
   const [autoKey, setAutoKey] = useState(true);
   const [selectedKey, setSelectedKey] = useState<KeyRef | null>(null);
 
@@ -79,6 +106,34 @@ export default function App() {
   }, [timeline]);
   live.current.playing = player.playing;
   live.current.frame = player.frame;
+
+  // Camera at the playhead: drives the in-game virtual camera (when enabled) and the viewport overlay.
+  const cameraPose = useMemo(() => sampleCamera(camera, player.frame), [camera, player.frame]);
+  useVirtualCameraSync(client, cameraEnabled && connected ? cameraPose : null);
+  const anchor = snapshot.status?.anchor ?? null;
+  const overlay = useRef<CameraOverlayState>({ track: camera, pose: null, frame: null, selectedKey: null });
+  overlay.current = {
+    track: camera,
+    pose: cameraPose,
+    frame: sceneFrame(anchor, camera),
+    selectedKey: selectedKey?.bone === CAMERA_TRACK ? selectedKey.frame : null,
+  };
+  // Turning the camera on needs keys; deleting the last one turns it off again.
+  useEffect(() => {
+    if (camera.keys.length === 0) setCameraEnabled(false);
+  }, [camera.keys.length]);
+
+  // F9 in game: the in-game view becomes a camera key at the playhead (replacing a key on the same frame).
+  useEffect(
+    () =>
+      client.onCameraSnapshot(({ pose }) => {
+        const frame = Math.max(0, Math.min(live.current.length, Math.round(live.current.frame)));
+        setCamera((t) => setCameraKey(t, frame, pose, live.current.length));
+        setSelectedKey({ bone: CAMERA_TRACK, frame });
+        setLastSnapshot({ frame, pose });
+      }),
+    [client],
+  );
 
   /** Bones were edited by hand (slider / gizmo / IK): with auto-key on, each becomes a key at the playhead. */
   const commitBones = useCallback(
@@ -124,7 +179,8 @@ export default function App() {
   };
   const removeKey = () => {
     if (!selectedKey) return;
-    setTimeline((tl) => deleteKey(tl, selectedKey.bone, selectedKey.frame));
+    if (selectedKey.bone === CAMERA_TRACK) setCamera((t) => deleteCameraKey(t, selectedKey.frame));
+    else setTimeline((tl) => deleteKey(tl, selectedKey.bone, selectedKey.frame));
     setSelectedKey(null);
   };
 
@@ -167,8 +223,73 @@ export default function App() {
     [client, publishModel],
   );
 
+  /** Replaces the whole scene with a .mcstudio project and pushes its model and pose to the game. */
+  const openProject = useCallback(
+    async (f: File) => {
+      setProjectBusy(true);
+      try {
+        const project = await loadProject(new Uint8Array(await f.arrayBuffer()));
+        const model = project.models.find((m) => m.id === project.activeModel) ?? project.models[0] ?? null;
+        setSineMode(false);
+        player.seek(0);
+        setFile(model);
+        setFileError(null);
+        setTarget(project.target);
+        setTimeline(project.timeline);
+        setCamera(project.camera);
+        setCameraEnabled(project.cameraEnabled && project.camera.keys.length > 0);
+        setPose(project.pose);
+        setSelectedKey(null);
+        setLastSnapshot(null);
+        setBone(project.selectedBone || (model ? boneNames(model.model.root).find((n) => BONE_NAME.test(n)) ?? '' : 'head'));
+        setProjectName(project.name || projectNameFromFileName(f.name));
+        client.sendReset(project.target);
+        if (model) publishModel(model, project.target);
+        setProjectMessage({ ok: true, text: `불러옴: ${f.name}` });
+      } catch (e) {
+        setProjectMessage({ ok: false, text: `불러오기 실패: ${e instanceof Error ? e.message : String(e)}` });
+      } finally {
+        setProjectBusy(false);
+      }
+    },
+    [client, publishModel, player],
+  );
+
+  const saveCurrentProject = async () => {
+    setProjectBusy(true);
+    try {
+      const name = projectName.trim() || 'mcstudio-project';
+      const bytes = await saveProject({
+        name,
+        models: file ? [file] : [],
+        activeModel: file?.id ?? null,
+        target,
+        selectedBone: BONE_NAME.test(bone) ? bone : '',
+        timeline,
+        camera,
+        cameraEnabled,
+        pose,
+      });
+      const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/zip' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${name.replace(/[\\/:*?"<>|]/g, '_')}${PROJECT_EXT}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setProjectMessage({ ok: true, text: `저장함: ${a.download} (${(bytes.length / 1024).toFixed(1)} KiB)` });
+    } catch (e) {
+      setProjectMessage({ ok: false, text: `저장 실패: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
   const onFile = useCallback(
     async (f: File) => {
+      if (f.name.toLowerCase().endsWith(PROJECT_EXT)) {
+        await openProject(f);
+        return;
+      }
       try {
         const loaded = await loadBbModelFile(f);
         setFileError(null);
@@ -181,13 +302,14 @@ export default function App() {
           player.seek(0);
         }
         setBone(boneNames(loaded.model.root).find((n) => BONE_NAME.test(n)) ?? '');
+        if (loaded.id !== live.current.file?.id) setProjectName(loaded.id);
         publishModel(loaded, live.current.target);
         client.sendReset(live.current.target);
       } catch (e) {
         setFileError(e instanceof Error ? e.message : String(e));
       }
     },
-    [client, publishModel, player],
+    [client, publishModel, player, openProject],
   );
   const viewportDrop = useFileDrop(onFile);
 
@@ -202,6 +324,14 @@ export default function App() {
       <header>
         <h1>MC-Studio Bridge</h1>
         <ConnectionStatus url={BRIDGE_URL} snapshot={snapshot} />
+        <ProjectBar
+          name={projectName}
+          busy={projectBusy}
+          message={projectMessage}
+          onName={setProjectName}
+          onSave={() => void saveCurrentProject()}
+          onOpen={(f) => void openProject(f)}
+        />
       </header>
 
       <div className="studio">
@@ -227,6 +357,7 @@ export default function App() {
           <Suspense fallback={<p className="viewer-msg">뷰어 로딩 중…</p>}>
             <ModelViewer
               model={file?.model ?? null}
+              camera={overlay}
               pose={poseRef}
               selectedBone={file ? bone : null}
               gizmoEnabled={connected && !generating}
@@ -236,6 +367,7 @@ export default function App() {
               onRotate={onGizmoRotate}
             />
           </Suspense>
+          <CameraPip client={client} connected={connected} enabled={streamOn} onEnabled={setStreamOn} />
         </section>
 
         <div className="studio-right">
@@ -265,11 +397,25 @@ export default function App() {
             onEnabled={setIkOn}
             onRotated={(n) => setIkRotated(Math.max(IK_CHAIN_MIN, Math.min(IK_CHAIN_MAX, n)))}
           />
+          <CameraPanel
+            track={camera}
+            enabled={cameraEnabled}
+            connected={connected}
+            pose={cameraPose}
+            lastSnapshot={lastSnapshot}
+            onEnabled={setCameraEnabled}
+            onSmooth={(smooth) => setCamera((t) => ({ ...t, smooth }))}
+            onClear={() => {
+              setCamera((t) => ({ ...t, keys: [] }));
+              if (selectedKey?.bone === CAMERA_TRACK) setSelectedKey(null);
+            }}
+          />
         </div>
       </div>
 
       <Timeline
         timeline={timeline}
+        camera={camera}
         frame={player.frame}
         playing={player.playing}
         loop={player.loop}
@@ -291,13 +437,21 @@ export default function App() {
         onSelectBone={setBone}
         onSelectKey={setSelectedKey}
         onMoveKey={(k, to) => {
-          setTimeline((tl) => moveKey(tl, k.bone, k.frame, to));
+          if (k.bone === CAMERA_TRACK) setCamera((t) => moveCameraKey(t, k.frame, to, timeline.length));
+          else setTimeline((tl) => moveKey(tl, k.bone, k.frame, to));
           setSelectedKey({ bone: k.bone, frame: to });
         }}
-        onInterp={(patch) =>
-          selectedKey && setTimeline((tl) => setInterpolation(tl, selectedKey.bone, selectedKey.frame, patch))
+        onInterp={(patch) => {
+          if (!selectedKey) return;
+          if (selectedKey.bone === CAMERA_TRACK) setCamera((t) => setCameraInterp(t, selectedKey.frame, patch));
+          else setTimeline((tl) => setInterpolation(tl, selectedKey.bone, selectedKey.frame, patch));
+        }}
+        onLength={(n) =>
+          setTimeline((tl) => {
+            const next = setLength(tl, n); // never shorter than the last camera key either
+            return { ...next, length: Math.max(next.length, lastCameraFrame(live.current.camera)) };
+          })
         }
-        onLength={(n) => setTimeline((tl) => setLength(tl, n))}
         onFps={(n) => setTimeline((tl) => setFps(tl, n))}
       />
 

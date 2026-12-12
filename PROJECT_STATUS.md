@@ -53,6 +53,17 @@
   - `fabrik(…, { pole, poleStrength })`: 반복 시작 직전에 중간 관절을 루트→타겟 축 기준 폴 쪽 반평면으로 투영(`nudgeToPole`). 관절의 축에서 떨어진 거리는 유지하되 거의 일직선이면 본 길이의 절반까지 부풀려 아치를 만듦. 이후 FABRIK은 폴 평면 안에서만 움직이므로 팔꿈치가 뒤집히지 않음. 폴이 축 위에 있으면 일반 FABRIK로 폴백. 넛지 직후엔 최소 1회 반복을 보장(타겟이 가만히 있어도 폴만 끌 수 있음)
   - 검증: web 테스트 48개(+6: 양쪽 폴에서 팔꿈치 방향, 잘못된 쪽 뒤집기, 폴 없음 하위 호환, 긴 체인 평면 유지, 부분 강도, arm_rig 스켈레톤에서 반대 폴 두 개). E2E: 체인 길이 2~5 클램프/짧은 계층 안내, 폴 드래그 중·후 팔꿈치가 폴 쪽으로 굽고 손목 오차 ~0, NaN 없음. 3A/3B 회귀 통과(3A 스크립트의 뷰포트 높이·피킹 좌표는 IK 패널로 바뀐 레이아웃에 맞춰 수정)
 
+- **Phase 4: 가상 카메라 FBO 스트리밍 + F9 구도 스냅샷 + `.mcstudio` 프로젝트** (같은 브랜치, **프로토콜 v4**)
+  - 설계 문서 `docs/phase4-camera.md`를 먼저 작성(Hook 위치, 바꾸는 상태와 복구, 스레드 분리, 셰이더 호환 폴백)
+  - 프로토콜 v4: C2S `CAMERA_STREAM`(0x15), `SET_VIRTUAL_CAMERA`(0x16, 좌표 f64), S2C `VIDEO_FRAME`(0x92, JPEG), `CAMERA_SNAPSHOT`(0x93), STATUS 끝에 `anchor`(선택 엔티티 위치·bodyYaw). Java/TS 골든 벡터 공유, `docs/protocol.md` 갱신
+  - 모드 캡처(`client/camera`): **WORLD** = `RenderFrameEvent.Pre`에서 가상 카메라로 `renderLevel` 재호출 → 640×360 `TextureTarget`. Mixin 3개: `Minecraft.mainRenderTarget` 교체(@Mutable Accessor), `Camera.setup` TAIL에서 포즈 덮어쓰기(+detached), `LevelRenderer.setupRender`는 캡처 중 오클루전 그래프를 건드리지 않고 프러스텀만 적용 + 외곽선 끔(둘 다 `require=0`). 창 크기·hitResult·투영/모델뷰·카메라·손/외곽선 복구, 메인 패스는 `prevCamRotX=NaN`으로 가시 섹션 재계산. **MIRROR** = `AFTER_LEVEL`에서 메인 화면 16:9 crop `glBlitFramebuffer`. Iris 셰이더(리플렉션)/Fabulous/렌더 예외 시 자동 미러(mode 2/3/4), Sodium·Embeddium이면 setupRender 개입 안 함
+  - 스레드: 렌더 스레드는 PBO 2개 링 + `glFenceSync` 폴링(타임아웃 0)만, 인코더 스레드 `mcsb-cam-encoder`(ImageIO JPEG 75%, latest-wins, 직접 버퍼 3개 고정), Netty는 구독 채널에만 전송·워터마크(256K/1M) 초과 시 건너뜀. `StreamPacer` 24fps. 구독자 0이면 3초 뒤 FBO/PBO 해제
+  - F9 키 매핑(`CameraSnapshotKey`, 변경 가능): 메인 카메라 위치·yaw·pitch·roll + 직전 메인 패스 FOV를 `CAMERA_SNAPSHOT`으로 브로드캐스트, 액션바 피드백
+  - 웹: `timeline/camera.ts`(키 편집, Catmull-Rom→3차 베지어 경로(끝은 직선 연장), 키 타이밍 곡선, yaw 짧은 쪽 보간, 월드→액터 기준 좌표 변환), 타임라인 🎥 카메라 행(선택/드래그/삭제/선형·베지어), 카메라 패널(가상 카메라 사용·부드러운 경로), F9 수신 시 플레이헤드에 키, 재생/스크러빙 중 60Hz `SET_VIRTUAL_CAMERA`. 뷰포트에 경로·키 마커·프러스텀 카메라. 우상단 PIP(createImageBitmap, latest-wins, fps/KiB·모드 표시, 닫으면 구독 해제)
+  - `.mcstudio` = ZIP(`project.json` + `models/<id>.bbmodel` 원본). 의존성 없는 ZIP 구현(CRC32, deflate-raw, 선언 크기 초과 압축 해제 중단), 전 필드 검증과 구체적 오류. 헤더에 이름/저장/불러오기, 뷰포트에 드롭해도 열림. 불러오면 모델 재업로드·리셋·포즈 재전송
+  - standalone 브릿지: 같은 인코더/스트리머로 합성 프레임 24fps(배경색 = 카메라 yaw), stdin `snap [x y z yaw pitch roll fov]`으로 F9 흉내
+  - 검증: mod 테스트 59개(+15: 골든/왕복/검증, JPEG 행 뒤집기·색, latest-wins·버퍼 고정, 페이서, 구독 필터·anchor), web 테스트 69개(+21: 카메라 샘플링/경로/좌표, ZIP/프로젝트), `tsc`/`vite build`/`gradlew build` 통과, Mixin 대상 멤버를 MC 1.21.1 jar와 javap로 대조. Playwright E2E 23항목: PIP 24fps·미러 모드, F9 → 프레임 0/60 키, 가상 카메라 ON → WORLD 모드·yaw에 따라 프레임 색 변화, 프레임 30에서 yaw 135° 보간, 오버레이 위치, 베지어 타이밍, 저장 → 새로고침 → 불러오기(키·타이밍·모델·카메라 상태 복원)
+
 ## 2. 아직 해결되지 않은 이슈 및 버그
 - **게임 안 렌더링은 미검증**: 이 DevCloud 환경에는 GUI가 없어 `runClient`를 실행할 수 없음. 아래 항목은 컴파일만 확인한 상태
   - `RenderPlayerEvent`/`RenderLivingEvent` 취소 후 재렌더링, 스킨/슬림 모델 전환, 레이어(갑옷/아이템) 추종
@@ -73,18 +84,27 @@
   - 피벗이 겹치는(길이 0) 본은 방향을 정할 수 없어 회전하지 않고 건너뜀
   - 타겟 위치(월드)는 타임라인에 저장되지 않음: 키로 남는 것은 계산된 본 회전뿐
   - 체인은 `.bbmodel` 본 계층 기준. 휴머노이드 프리셋(어깨→팔꿈치→손목 자동 지정)은 없음
+- **Phase 4 한계 (게임 안 미검증)**
+  - WORLD 모드의 실제 렌더 결과, Mixin 적용, PBO 읽기·색 순서, 메인 화면 영향(청크 깜빡임, 사운드, 십자선 대상)은 GUI가 없어 확인 못 함. 바닐라 / Sodium / Iris(셰이더 on·off) / Fabulous 조합 확인 필요
+  - 가상 패스는 메인 카메라의 오클루전 그래프를 재사용하므로 플레이어 위치에서 가려진 구역(동굴 등)은 가상 카메라에서도 비어 보일 수 있음. 반투명 정렬도 메인 카메라 기준
+  - 가상 카메라가 렌더 거리 밖이면 그 구역 청크가 없음(로드 범위는 플레이어 기준)
+  - WORLD 모드는 프레임당 월드를 한 번 더 그리므로 24fps 캡처 프레임에서 FPS가 떨어질 수 있음. PIP를 닫으면 비용 0
+  - 캡처 중 다른 모드의 `RenderLevelStageEvent` 핸들러도 가상 화면에 그려짐. `setRenderHand(true)`로 복구하므로 손을 끄는 다른 모드와 충돌 가능
+  - 뷰포트 기본 시점은 모델 중심이라 액터에서 먼 카메라 경로는 궤도 조작/줌으로 찾아야 함. 경로 핸들 직접 드래그 편집, 카메라 키 수치 편집은 없음(F9로 다시 찍어 교체)
+  - 프로젝트는 모델을 1개만 담음(현재 씬이 모델 1개). 형식은 `models` 배열이라 확장 가능
+- **Phase 3 (C) F8 모션 녹화는 아직 코드에 없음**(Phase 4 요청 시 "정상 작동 가정"으로 건너뜀)
 - jarJar로 내장한 netty-codec-http/msgpack이 배포 jar(일반 NeoForge 설치본)에서 로드되는지 미확인
 - 게임을 재시작하면 레지스트리와 선택 대상이 초기화됨(설계상 의도). 재시작 후 `/mcsb select`가 필요하고, 웹이 다시 연결되면 포즈를 재전송함
 - 대체 렌더링에서 망토/엘리트라 레이어는 빠짐. bbmodel 모델은 이름표를 그리지 않음
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. (선택) IK 개선: 각도 제약, 휴머노이드 체인 프리셋(어깨→손목 자동 지정)
-2. **(C) 인게임 F8 모션 녹화 (다음 작업)**: 모드는 키 입력(`Dist.CLIENT`)과 캡처만, 수학 금지. 프로토콜 변경 필요(S2C 녹화 토글/프레임 패킷 → `Protocol.VERSION` 4, `docs/protocol.md`와 Java/TS 골든 벡터 갱신) → 웹이 받아 타임라인 트랙으로 변환
-3. 사용자 PC에서 `cd mod && ./gradlew runClient`, `cd web && npm run dev` → `/mcsb actor spawn` → `.bbmodel` 드롭 → **타임라인 재생과 기즈모 회전이 인게임 모델에 반영되는지** 확인 (+ Phase 2 확인 항목: UV 방향, 회전 부호, 재연결 시 재업로드)
-4. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar 로드 확인
-5. 검증이 끝나면 `feature/phase1-bridge-core` → `main` PR
-6. 후보: 타임라인 저장/불러오기(JSON), 실행 취소, 다중 키 선택, 레지스트리 스냅샷, 엔티티 목록 S2C, 업로드 모델 삭제 패킷
+1. **사용자 PC에서 Phase 4 게임 안 검증 (최우선)**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP에 플레이어 시점(미러)이 나오는지 → F9 두 번(다른 위치·프레임) → "가상 카메라 사용" → PIP가 WORLD 모드로 경로를 따라가는지, **메인 화면 청크 깜빡임·FPS·사운드 위치** 확인. 이어서 Sodium, Iris(셰이더 on/off), Fabulous에서 반복. 문제가 있으면 로그의 "Virtual camera render failed"와 PIP 모드 표시를 기록
+2. 이전 미검증 항목: 타임라인 재생·기즈모·IK가 인게임 모델에 반영되는지, bbmodel UV/회전 부호, 재연결 재업로드
+3. **(C) 인게임 F8 모션 녹화**: 모드는 키 입력과 캡처만, 수학 금지. S2C 녹화 토글/프레임 패킷(프로토콜 v5) → 웹 타임라인 트랙으로 변환. F9 스냅샷과 같은 키 매핑/브로드캐스트 구조 재사용
+4. 카메라 편집 개선(선택): 뷰포트에서 키/베지어 핸들 드래그, 키 수치 입력, "경로로 시점 맞추기" 버튼, 카메라 기준 액터 시점 미리보기
+5. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → 검증 끝나면 `feature/phase1-bridge-core` → `main` PR
+6. 후보: 실행 취소, 다중 키 선택, 영상 녹화(스트림 프레임을 파일로), 엔티티 목록 S2C, 업로드 모델 삭제 패킷
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것
@@ -101,3 +121,6 @@
 - `.bbmodel` 좌표·행렬·UV 규칙은 `docs/bbmodel.md`가 정본. Java와 TS 구현은 항상 같이 바꾸고 `docs/fixtures/arm_rig.bbmodel` 골든 테스트로 일치를 확인할 것
 - 패킷 필드는 뒤에 추가하는 것만 하위 호환. 의미/순서를 바꾸면 `Protocol.VERSION`을 올리고 `docs/protocol.md`와 Java/TS 골든 벡터를 함께 갱신
 - WebSocket 서버는 127.0.0.1에만 bind
+- 가상 카메라 캡처: 렌더 스레드는 GL 명령만(대기·인코딩 금지), 인코딩은 `mcsb-cam-encoder`, 전송은 Netty. 캡처 중 바꾼 공유 상태는 `docs/phase4-camera.md` 2절 표대로 반드시 복구. 셰이더/호환 문제는 크래시 대신 미러 모드로 폴백
+- 카메라 경로·키 보간은 웹(`timeline/camera.ts`)에서만. 모드는 `SET_VIRTUAL_CAMERA` 한 개 포즈만 받음
+- `.mcstudio` 형식을 바꾸면 `PROJECT_VERSION`을 올리고 `docs/phase4-camera.md` 7절과 `project.test.ts`를 함께 갱신
