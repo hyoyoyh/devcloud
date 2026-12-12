@@ -81,6 +81,18 @@ public final class PacketCodec {
                     }
                     yield new C2SPacket.UploadModel(modelId, u.readPayload(length));
                 }
+                case Protocol.C2S_CAMERA_STREAM -> {
+                    requireSize(size, 2, "CAMERA_STREAM");
+                    yield new C2SPacket.CameraStream(u.unpackBoolean());
+                }
+                case Protocol.C2S_SET_VIRTUAL_CAMERA -> {
+                    requireSize(size, 2, "SET_VIRTUAL_CAMERA");
+                    if (!u.unpackBoolean()) {
+                        yield new C2SPacket.SetVirtualCamera(null); // trailing pose fields, if any, are ignored
+                    }
+                    requireSize(size, 9, "SET_VIRTUAL_CAMERA");
+                    yield new C2SPacket.SetVirtualCamera(readCameraPose(u));
+                }
                 default -> throw new ProtocolException(Protocol.ERR_UNKNOWN_PACKET,
                         String.format("unknown C2S packet type 0x%02X", type));
             };
@@ -146,6 +158,23 @@ public final class PacketCodec {
                     p.packBinaryHeader(m.data().length);
                     p.writePayload(m.data());
                 }
+                case C2SPacket.CameraStream c -> {
+                    p.packArrayHeader(2);
+                    p.packInt(Protocol.C2S_CAMERA_STREAM);
+                    p.packBoolean(c.enabled());
+                }
+                case C2SPacket.SetVirtualCamera c -> {
+                    if (c.pose() == null) {
+                        p.packArrayHeader(2);
+                        p.packInt(Protocol.C2S_SET_VIRTUAL_CAMERA);
+                        p.packBoolean(false);
+                    } else {
+                        p.packArrayHeader(9);
+                        p.packInt(Protocol.C2S_SET_VIRTUAL_CAMERA);
+                        p.packBoolean(true);
+                        packCameraPose(p, c.pose());
+                    }
+                }
             }
             return p.toByteArray();
         } catch (IOException e) {
@@ -171,13 +200,23 @@ public final class PacketCodec {
                     p.packDouble(pong.clientTime());
                 }
                 case S2CPacket.Status s -> {
-                    p.packArrayHeader(6);
+                    p.packArrayHeader(7);
                     p.packInt(Protocol.S2C_STATUS);
                     p.packLong(s.lastAppliedSeq());
                     p.packInt(s.rxHz());
                     p.packInt(s.applyHz());
                     p.packBoolean(s.targetFound());
                     p.packString(s.targetDesc());
+                    S2CPacket.Anchor a = s.anchor();
+                    if (a == null) {
+                        p.packNil();
+                    } else {
+                        p.packArrayHeader(4);
+                        p.packDouble(a.x());
+                        p.packDouble(a.y());
+                        p.packDouble(a.z());
+                        p.packFloat(a.bodyYaw());
+                    }
                 }
                 case S2CPacket.ModelStatus m -> {
                     p.packArrayHeader(4);
@@ -185,6 +224,21 @@ public final class PacketCodec {
                     p.packString(m.modelId());
                     p.packBoolean(m.ok());
                     p.packString(m.message());
+                }
+                case S2CPacket.VideoFrame v -> {
+                    p.packArrayHeader(6);
+                    p.packInt(Protocol.S2C_VIDEO_FRAME);
+                    p.packLong(v.frameId());
+                    p.packInt(v.width());
+                    p.packInt(v.height());
+                    p.packInt(v.mode());
+                    p.packBinaryHeader(v.jpeg().length);
+                    p.writePayload(v.jpeg());
+                }
+                case S2CPacket.CameraSnapshot c -> {
+                    p.packArrayHeader(8);
+                    p.packInt(Protocol.S2C_CAMERA_SNAPSHOT);
+                    packCameraPose(p, c.pose());
                 }
                 case S2CPacket.Error err -> {
                     p.packArrayHeader(3);
@@ -223,11 +277,28 @@ public final class PacketCodec {
                     int apply = u.unpackInt();
                     boolean found = u.unpackBoolean();
                     String desc = size >= 6 ? u.unpackString() : "";
-                    yield new S2CPacket.Status(lastSeq, rx, apply, found, desc);
+                    S2CPacket.Anchor anchor = null;
+                    if (size >= 7 && !u.tryUnpackNil()) {
+                        u.unpackArrayHeader();
+                        anchor = new S2CPacket.Anchor(readDouble(u), readDouble(u), readDouble(u), readFloat(u));
+                    }
+                    yield new S2CPacket.Status(lastSeq, rx, apply, found, desc, anchor);
                 }
                 case Protocol.S2C_MODEL_STATUS -> {
                     requireSize(size, 4, "MODEL_STATUS");
                     yield new S2CPacket.ModelStatus(u.unpackString(), u.unpackBoolean(), u.unpackString());
+                }
+                case Protocol.S2C_VIDEO_FRAME -> {
+                    requireSize(size, 6, "VIDEO_FRAME");
+                    long frameId = u.unpackLong();
+                    int width = u.unpackInt();
+                    int height = u.unpackInt();
+                    int mode = u.unpackInt();
+                    yield new S2CPacket.VideoFrame(frameId, width, height, mode, u.readPayload(u.unpackBinaryHeader()));
+                }
+                case Protocol.S2C_CAMERA_SNAPSHOT -> {
+                    requireSize(size, 8, "CAMERA_SNAPSHOT");
+                    yield new S2CPacket.CameraSnapshot(readCameraPose(u));
                 }
                 case Protocol.S2C_ERROR -> {
                     requireSize(size, 3, "ERROR");
@@ -268,6 +339,40 @@ public final class PacketCodec {
             bones.put(name, t);
         }
         return bones;
+    }
+
+    /** {@code x, y, z} as float64 (world coordinates need the precision), then yaw, pitch, roll, fov as float32. */
+    private static void packCameraPose(MessageBufferPacker p, CameraPose c) throws IOException {
+        p.packDouble(c.x());
+        p.packDouble(c.y());
+        p.packDouble(c.z());
+        p.packFloat(c.yaw());
+        p.packFloat(c.pitch());
+        p.packFloat(c.roll());
+        p.packFloat(c.fov());
+    }
+
+    private static CameraPose readCameraPose(MessageUnpacker u) throws IOException, ProtocolException {
+        double x = readCoordinate(u);
+        double y = readCoordinate(u);
+        double z = readCoordinate(u);
+        float yaw = readFloat(u);
+        float pitch = readFloat(u);
+        float roll = readFloat(u);
+        float fov = readFloat(u);
+        if (fov < CameraPose.MIN_FOV || fov > CameraPose.MAX_FOV) {
+            throw malformed("fov out of range: " + fov);
+        }
+        return new CameraPose(x, y, z, yaw, pitch, roll, fov);
+    }
+
+    /** World coordinate in blocks; the world border is at 3e7, anything far beyond is a client bug. */
+    private static double readCoordinate(MessageUnpacker u) throws IOException, ProtocolException {
+        double v = readDouble(u);
+        if (!Double.isFinite(v) || Math.abs(v) > 1e8) {
+            throw malformed("coordinate out of range: " + v);
+        }
+        return v;
     }
 
     private static long readSeq(MessageUnpacker u) throws IOException, ProtocolException {

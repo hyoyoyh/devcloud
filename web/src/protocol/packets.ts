@@ -1,12 +1,46 @@
-// Wire protocol v3. Canonical byte spec: docs/protocol.md (mirrors mod/.../protocol/Protocol.java).
+// Wire protocol v4. Canonical byte spec: docs/protocol.md (mirrors mod/.../protocol/Protocol.java).
 // Every WebSocket binary frame carries one MessagePack array: [type, ...fields].
 import { decode, encode } from '@msgpack/msgpack';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const DEFAULT_URL = 'ws://localhost:25580';
 
-export const C2S = { HELLO: 0x01, PING: 0x02, SET_HEAD_ROT: 0x10, SET_BONES: 0x11, SET_MODEL: 0x12, RESET_POSE: 0x13, UPLOAD_MODEL: 0x14 } as const;
-export const S2C = { WELCOME: 0x81, PONG: 0x82, STATUS: 0x90, MODEL_STATUS: 0x91, ERROR: 0xff } as const;
+export const C2S = {
+  HELLO: 0x01,
+  PING: 0x02,
+  SET_HEAD_ROT: 0x10,
+  SET_BONES: 0x11,
+  SET_MODEL: 0x12,
+  RESET_POSE: 0x13,
+  UPLOAD_MODEL: 0x14,
+  CAMERA_STREAM: 0x15,
+  SET_VIRTUAL_CAMERA: 0x16,
+} as const;
+export const S2C = {
+  WELCOME: 0x81,
+  PONG: 0x82,
+  STATUS: 0x90,
+  MODEL_STATUS: 0x91,
+  VIDEO_FRAME: 0x92,
+  CAMERA_SNAPSHOT: 0x93,
+  ERROR: 0xff,
+} as const;
+
+/** What a VIDEO_FRAME shows (mod: Protocol.VIDEO_MODE_*). */
+export const VideoMode = { WORLD: 0, MIRROR: 1, MIRROR_SHADER: 2, MIRROR_FABULOUS: 3, MIRROR_FALLBACK: 4 } as const;
+export type VideoMode = (typeof VideoMode)[keyof typeof VideoMode];
+
+/**
+ * A camera in Minecraft world space: position in blocks, angles in degrees with the vanilla Camera meaning
+ * (yaw 0 looks south (+Z), yaw 90 looks west, positive pitch looks down, roll around the view axis), vertical FOV.
+ */
+export interface CameraPose {
+  x: number; y: number; z: number;
+  yaw: number; pitch: number; roll: number;
+  fov: number;
+}
+export const MIN_FOV = 1;
+export const MAX_FOV = 170;
 
 /** SELECTED = entity picked in game with /mcsb select (or the last spawned actor); PLAYER = the local player. */
 export const Target = { SELECTED: 0, PLAYER: 1 } as const;
@@ -30,6 +64,8 @@ export const MODEL_ID = /^(player|player:[A-Za-z0-9_]{1,16}|bbmodel:[A-Za-z0-9_-
 
 export interface Welcome { type: 'welcome'; protocolVersion: number; modVersion: string; side: string }
 export interface Pong { type: 'pong'; clientTime: number }
+/** World position (blocks) and body yaw (degrees) of the selected entity. */
+export interface Anchor { x: number; y: number; z: number; bodyYaw: number }
 export interface Status {
   type: 'status';
   lastAppliedSeq: number;
@@ -37,11 +73,16 @@ export interface Status {
   applyHz: number;
   targetFound: boolean;
   targetDesc: string;
+  /** v4: where the selected entity is; null when it is not loaded (or the mod is older). */
+  anchor: Anchor | null;
 }
 /** Result of an UPLOAD_MODEL; `message` carries the parse error when `ok` is false. */
 export interface ModelStatus { type: 'modelStatus'; modelId: string; ok: boolean; message: string }
+export interface VideoFrame { type: 'videoFrame'; frameId: number; width: number; height: number; mode: number; jpeg: Uint8Array }
+/** The in-game camera when F9 was pressed. */
+export interface CameraSnapshot { type: 'cameraSnapshot'; pose: CameraPose }
 export interface BridgeError { type: 'error'; code: number; message: string }
-export type S2CPacket = Welcome | Pong | Status | ModelStatus | BridgeError;
+export type S2CPacket = Welcome | Pong | Status | ModelStatus | VideoFrame | CameraSnapshot | BridgeError;
 
 /** Frames handed to WebSocket.send() must be backed by a plain ArrayBuffer. */
 export type Frame = Uint8Array<ArrayBuffer>;
@@ -71,6 +112,27 @@ export function encodeUploadModel(modelId: string, data: Uint8Array): Frame {
   if (!BBMODEL_ID.test(modelId)) throw new RangeError(`invalid model id: ${modelId}`);
   if (data.length > MAX_UPLOAD_BYTES) throw new RangeError(`model too large: ${data.length} bytes`);
   return new Uint8Array(encode([C2S.UPLOAD_MODEL, modelId, data]));
+}
+
+/** `[0x15, enabled]`: whether this connection receives VIDEO_FRAME packets. */
+export function encodeCameraStream(enabled: boolean): Frame {
+  return new Uint8Array([0x92, C2S.CAMERA_STREAM, enabled ? 0xc3 : 0xc2]);
+}
+
+export const SET_VIRTUAL_CAMERA_SIZE = 50;
+
+/**
+ * Up to 60 Hz while the camera track plays, so written by hand with a fixed layout: position as float64 (world
+ * coordinates need the precision), angles and FOV as float32. `null` turns the virtual camera off: `92 16 C2`.
+ *
+ *   99 | 16 | C3 | CB x | CB y | CB z | CA yaw | CA pitch | CA roll | CA fov
+ */
+export function encodeSetVirtualCamera(pose: CameraPose | null): Frame {
+  if (!pose) return new Uint8Array([0x92, C2S.SET_VIRTUAL_CAMERA, 0xc2]);
+  const w = new Writer(SET_VIRTUAL_CAMERA_SIZE);
+  w.u8(0x99).u8(C2S.SET_VIRTUAL_CAMERA).u8(0xc3);
+  w.f64(pose.x).f64(pose.y).f64(pose.z).f32(pose.yaw).f32(pose.pitch).f32(pose.roll).f32(pose.fov);
+  return w.done();
 }
 
 export const SET_HEAD_ROT_SIZE = 23;
@@ -145,6 +207,14 @@ class Writer {
     return this;
   }
 
+  /** float64 with its CB marker. */
+  f64(v: number): this {
+    this.u8(0xcb);
+    this.view.setFloat64(this.pos, v);
+    this.pos += 8;
+    return this;
+  }
+
   /** float32 with its CA marker. */
   f32(v: number): this {
     this.u8(0xca);
@@ -189,14 +259,38 @@ export function decodeS2C(data: ArrayBuffer | Uint8Array): S2CPacket {
         applyHz: Number(arr[3]),
         targetFound: Boolean(arr[4]),
         targetDesc: arr.length > 5 ? String(arr[5]) : '',
+        anchor: decodeAnchor(arr[6]),
       };
     case S2C.MODEL_STATUS:
       need(4);
       return { type: 'modelStatus', modelId: String(arr[1]), ok: Boolean(arr[2]), message: String(arr[3]) };
+    case S2C.VIDEO_FRAME:
+      need(6);
+      if (!(arr[5] instanceof Uint8Array)) throw new ProtocolError('VIDEO_FRAME payload is not binary');
+      return {
+        type: 'videoFrame',
+        frameId: Number(arr[1]),
+        width: Number(arr[2]),
+        height: Number(arr[3]),
+        mode: Number(arr[4]),
+        jpeg: arr[5],
+      };
+    case S2C.CAMERA_SNAPSHOT: {
+      need(8);
+      const [x, y, z, yaw, pitch, roll, fov] = arr.slice(1, 8).map(Number);
+      if (![x, y, z, yaw, pitch, roll, fov].every(Number.isFinite)) throw new ProtocolError('CAMERA_SNAPSHOT has a non-finite value');
+      return { type: 'cameraSnapshot', pose: { x, y, z, yaw, pitch, roll, fov } };
+    }
     case S2C.ERROR:
       need(3);
       return { type: 'error', code: Number(arr[1]), message: String(arr[2]) };
     default:
       throw new ProtocolError(`unknown S2C packet type ${String(arr[0])}`);
   }
+}
+
+function decodeAnchor(value: unknown): Anchor | null {
+  if (!Array.isArray(value) || value.length < 4) return null;
+  const [x, y, z, bodyYaw] = value.slice(0, 4).map(Number);
+  return [x, y, z, bodyYaw].every(Number.isFinite) ? { x, y, z, bodyYaw } : null;
 }

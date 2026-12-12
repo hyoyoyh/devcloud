@@ -1,5 +1,9 @@
 package com.mcstudio.bridge.dev;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -15,15 +19,25 @@ import com.mcstudio.bridge.net.PoseSink;
 import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.pose.PoseState;
 import com.mcstudio.bridge.protocol.C2SPacket;
+import com.mcstudio.bridge.protocol.CameraPose;
 import com.mcstudio.bridge.protocol.Protocol;
 import com.mcstudio.bridge.protocol.S2CPacket;
 import com.mcstudio.bridge.protocol.Target;
 import com.mcstudio.bridge.state.BridgeState;
+import com.mcstudio.bridge.video.FrameStreamer;
+import com.mcstudio.bridge.video.StreamPacer;
 
 /**
  * Runs the bridge without Minecraft so the web dashboard can be developed and tested headless.
  * Packets go into a real {@link ClientPoseRegistry} with two fake entities (selected actor + player), and a
  * fake 60 fps "render loop" samples it the same way the client renderer does.
+ * <p>
+ * Camera stream: while a dashboard subscribes, synthetic 640x360 frames go through the real {@link FrameStreamer}
+ * (encoder thread, latest-wins, JPEG 75%) at 24 fps. The background hue follows the virtual camera's yaw (grey when the
+ * camera is off, like the game's mirror mode) and a white bar sweeps across once per second.
+ * <p>
+ * stdin commands: {@code snap} sends a CAMERA_SNAPSHOT (what F9 does in game) of a camera orbiting the actor;
+ * {@code snap x y z yaw pitch roll fov} sends exactly that pose.
  * <p>
  * {@code ./gradlew runStandaloneBridge}
  */
@@ -35,6 +49,7 @@ public final class StandaloneBridge {
         int port = args.length > 0 ? Integer.parseInt(args[0]) : Protocol.DEFAULT_PORT;
         BridgeState state = new BridgeState();
         state.setTarget(true, "Standalone Actor");
+        state.setAnchor(new S2CPacket.Anchor(0.5, 64, 0.5, 180));
         ClientPoseRegistry registry = new ClientPoseRegistry();
         ClientModelRegistry models = new ClientModelRegistry();
         BridgeServer server = new BridgeServer("127.0.0.1", port, state, new PoseSink() {
@@ -85,8 +100,75 @@ public final class StandaloneBridge {
             }
         }, 1, 1, TimeUnit.SECONDS);
 
+        FrameStreamer streamer = new FrameStreamer(Protocol.VIDEO_WIDTH, Protocol.VIDEO_HEIGHT,
+                Protocol.VIDEO_JPEG_QUALITY, server::broadcastVideo);
+        StreamPacer pacer = new StreamPacer(Protocol.VIDEO_FPS);
+        loop.scheduleAtFixedRate(() -> {
+            long now = System.nanoTime();
+            if (state.streamSubscribers() == 0 || !pacer.tryAcquire(now)) {
+                return;
+            }
+            ByteBuffer frame = streamer.acquire();
+            if (frame != null) {
+                CameraPose camera = state.virtualCamera();
+                drawSyntheticFrame(frame, camera, now);
+                streamer.submit(frame, camera == null ? Protocol.VIDEO_MODE_MIRROR : Protocol.VIDEO_MODE_WORLD);
+            }
+        }, 0, 1_000_000 / 120, TimeUnit.MICROSECONDS);
+
+        Thread stdin = new Thread(() -> readCommands(server), "stdin-commands");
+        stdin.setDaemon(true);
+        stdin.start();
+
         System.out.println("Standalone bridge running on ws://127.0.0.1:" + port + " (Ctrl+C to stop)");
         Thread.currentThread().join();
+    }
+
+    private static void readCommands(BridgeServer server) {
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                String[] parts = line.trim().split("\\s+");
+                if (!parts[0].equals("snap")) {
+                    continue;
+                }
+                CameraPose pose;
+                if (parts.length == 8) {
+                    pose = new CameraPose(Double.parseDouble(parts[1]), Double.parseDouble(parts[2]),
+                            Double.parseDouble(parts[3]), Float.parseFloat(parts[4]), Float.parseFloat(parts[5]),
+                            Float.parseFloat(parts[6]), Float.parseFloat(parts[7]));
+                } else {
+                    // orbit the actor at (0.5, 64, 0.5), radius 4, eye height, looking at it
+                    double angle = (System.currentTimeMillis() % 8000) / 8000.0 * Math.PI * 2;
+                    double x = 0.5 + 4 * Math.sin(angle);
+                    double z = 0.5 + 4 * Math.cos(angle);
+                    float yaw = (float) Math.toDegrees(Math.atan2(x - 0.5, -(z - 0.5)));
+                    pose = new CameraPose(x, 65.6, z, yaw, 10, 0, 70);
+                }
+                server.broadcast(new S2CPacket.CameraSnapshot(pose));
+                System.out.println("sent CAMERA_SNAPSHOT " + pose);
+            }
+        } catch (Exception e) {
+            System.err.println("stdin commands stopped: " + e);
+        }
+    }
+
+    /** RGBA rows bottom-up, like glReadPixels. Hue from the camera yaw (grey if off), plus a sweeping white bar. */
+    private static void drawSyntheticFrame(ByteBuffer frame, CameraPose camera, long nanos) {
+        int w = Protocol.VIDEO_WIDTH;
+        int h = Protocol.VIDEO_HEIGHT;
+        int rgb = camera == null ? 0x808080 : java.awt.Color.HSBtoRGB(((camera.yaw() % 360) + 360) % 360 / 360f, 0.7f, 0.9f);
+        byte r = (byte) (rgb >> 16);
+        byte g = (byte) (rgb >> 8);
+        byte b = (byte) rgb;
+        int bar = (int) ((nanos / 1_000_000L) % 1000 * w / 1000);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                boolean white = Math.abs(x - bar) < 6 && y >= h * 2 / 3; // GL row order: top third of the picture
+                frame.put(white ? (byte) 255 : r).put(white ? (byte) 255 : g).put(white ? (byte) 255 : b).put((byte) 255);
+            }
+        }
+        frame.flip();
     }
 
     private static UUID uuid(Target target) {

@@ -8,9 +8,13 @@ import type { PoseMap } from '../hooks/usePoseLoop';
 import { BONE_NAME, IDENTITY_BONE } from '../protocol/packets';
 import { solveChain } from '../ik/solveChain';
 import { poseEulerFromQuaternion } from '../timeline/boneRotation';
+import { CameraOverlay } from './cameraOverlay';
+import type { CameraOverlayState } from './cameraOverlay';
 
 interface Props {
   model: BbModel | null;
+  /** Camera path, keys and the virtual camera at the playhead; read every animation frame like `pose`. */
+  camera?: RefObject<CameraOverlayState>;
   /** Latest pose, read every animation frame so slider moves show up without waiting for React. */
   pose: RefObject<PoseMap>;
   selectedBone: string | null;
@@ -39,7 +43,7 @@ interface Api {
  * Three.js viewport. Scene units are blocks, Y up; the model's front (north, -Z) faces the default camera.
  * The pose is applied with the same matrices as the mod's renderer (see bbmodel/skeleton.ts).
  */
-export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, onIkSolve, onPick, onRotate }: Props) {
+export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gizmoEnabled, ikChain, onIkSolve, onPick, onRotate }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -71,12 +75,15 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
     axes.position.set(-2, 0, -2);
     scene.add(axes);
 
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 100);
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 400);
     camera.position.set(-2.2, 1.9, -3.6);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1, 0);
     controls.enableDamping = true;
     controls.update();
+
+    const cameraOverlay = new CameraOverlay();
+    scene.add(cameraOverlay.group);
 
     const marker = new THREE.AxesHelper(8); // pivot of the selected bone, in model pixels
     (marker.material as THREE.LineBasicMaterial).depthTest = false;
@@ -319,6 +326,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
         ikError: () =>
           chainNodes.length >= 2 ? chainNodes.at(-1)!.object.getWorldPosition(new THREE.Vector3()).distanceTo(ikTarget.position) : null,
         tipWorld: () => chainNodes.at(-1)?.object.getWorldPosition(new THREE.Vector3()).toArray(),
+        cameraOverlay: () => cameraOverlay.debugInfo(),
       };
     }
 
@@ -343,6 +351,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
         skeleton?.object.updateMatrixWorld(true);
         chainNodes[chainNodes.length - 1].object.getWorldPosition(ikTarget.position); // the target rides on the wrist
       }
+      if (cameraState?.current) cameraOverlay.update(cameraState.current);
       if (hasPole()) {
         const positions = poleLine.geometry.getAttribute('position') as THREE.BufferAttribute;
         positions.setXYZ(1, poleMesh.position.x, poleMesh.position.y, poleMesh.position.z);
@@ -361,7 +370,8 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
       clearModel();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      scene.remove(gizmoHelper, ikHelper, ikTarget, poleHelper, poleMesh, poleLine);
+      scene.remove(gizmoHelper, ikHelper, ikTarget, poleHelper, poleMesh, poleLine, cameraOverlay.group);
+      cameraOverlay.dispose();
       poleMesh.geometry.dispose();
       (poleMesh.material as THREE.Material).dispose();
       poleLine.geometry.dispose();
@@ -375,7 +385,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
       api.current = null;
       if (import.meta.env.DEV) delete (window as unknown as { __mcsbViewer?: unknown }).__mcsbViewer;
     };
-  }, [pose]);
+  }, [pose, cameraState]);
 
   useEffect(() => api.current?.setModel(model), [model]);
   useEffect(() => api.current?.setSelected(selectedBone), [selectedBone, model]);

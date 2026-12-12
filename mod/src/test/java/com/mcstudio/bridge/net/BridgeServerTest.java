@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.mcstudio.bridge.pose.BoneTransform;
+import com.mcstudio.bridge.protocol.CameraPose;
 import com.mcstudio.bridge.protocol.C2SPacket;
 import com.mcstudio.bridge.protocol.PacketCodec;
 import com.mcstudio.bridge.protocol.Protocol;
@@ -113,6 +114,67 @@ class BridgeServerTest {
         client.close();
     }
 
+    @Test
+    void videoGoesOnlyToSubscribersAndCameraPoseReachesState() throws Exception {
+        TestClient watcher = TestClient.connect(port, null);
+        TestClient other = TestClient.connect(port, null);
+        watcher.send(new C2SPacket.Hello(Protocol.VERSION, "watcher"));
+        other.send(new C2SPacket.Hello(Protocol.VERSION, "other"));
+        watcher.next(S2CPacket.Welcome.class);
+        other.next(S2CPacket.Welcome.class);
+
+        watcher.send(new C2SPacket.CameraStream(true));
+        watcher.send(new C2SPacket.CameraStream(true)); // repeated: still one subscriber
+        CameraPose pose = new CameraPose(100.5, 70, -20, 45, 10, 0, 60);
+        watcher.send(new C2SPacket.SetVirtualCamera(pose));
+        awaitCondition(() -> state.streamSubscribers() == 1 && pose.equals(state.virtualCamera()));
+        assertEquals(1, state.streamSubscribers());
+
+        assertEquals(1, server.broadcastVideo(new S2CPacket.VideoFrame(1, 640, 360, Protocol.VIDEO_MODE_WORLD,
+                new byte[] {(byte) 0xFF, (byte) 0xD8})));
+        S2CPacket.VideoFrame frame = watcher.next(S2CPacket.VideoFrame.class);
+        assertEquals(1, frame.frameId());
+        assertEquals(2, frame.jpeg().length);
+
+        server.broadcast(new S2CPacket.CameraSnapshot(pose));
+        assertEquals(pose, other.next(S2CPacket.CameraSnapshot.class).pose());
+        assertEquals(pose, watcher.next(S2CPacket.CameraSnapshot.class).pose());
+        // the non-subscriber never saw the video frame
+        assertTrue(other.history.stream().noneMatch(p -> p instanceof S2CPacket.VideoFrame));
+
+        watcher.send(new C2SPacket.CameraStream(false));
+        awaitCondition(() -> state.streamSubscribers() == 0);
+        assertEquals(0, server.broadcastVideo(new S2CPacket.VideoFrame(2, 640, 360, 0, new byte[1])));
+
+        // closing a subscribed connection drops its subscription; the last dashboard leaving turns the camera off
+        watcher.send(new C2SPacket.CameraStream(true));
+        awaitCondition(() -> state.streamSubscribers() == 1);
+        watcher.close();
+        other.close();
+        awaitCondition(() -> state.streamSubscribers() == 0 && state.virtualCamera() == null);
+        assertEquals(0, state.streamSubscribers());
+        assertEquals(null, state.virtualCamera());
+    }
+
+    @Test
+    void statusCarriesTheAnchor() throws Exception {
+        TestClient client = TestClient.connect(port, null);
+        state.setAnchor(new S2CPacket.Anchor(1.5, 64, 2.5, 180));
+        S2CPacket.Status status;
+        do {
+            status = client.next(S2CPacket.Status.class);
+        } while (status.anchor() == null);
+        assertEquals(new S2CPacket.Anchor(1.5, 64, 2.5, 180), status.anchor());
+        client.close();
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+    }
+
     private void awaitReceived(int count) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (received.size() < count && System.nanoTime() < deadline) {
@@ -169,6 +231,8 @@ class BridgeServerTest {
     /** Minimal client built on the JDK WebSocket API. */
     static final class TestClient implements WebSocket.Listener {
         final BlockingQueue<S2CPacket> received = new LinkedBlockingQueue<>();
+        /** Every packet ever received, including the ones next() skipped. */
+        final List<S2CPacket> history = new CopyOnWriteArrayList<>();
         final CompletableFuture<Boolean> closed = new CompletableFuture<>();
         private final ByteArrayOutputStream partial = new ByteArrayOutputStream();
         private WebSocket ws;
@@ -217,7 +281,9 @@ class BridgeServerTest {
             partial.writeBytes(chunk);
             if (last) {
                 try {
-                    received.add(PacketCodec.decodeS2C(partial.toByteArray()));
+                    S2CPacket packet = PacketCodec.decodeS2C(partial.toByteArray());
+                    history.add(packet);
+                    received.add(packet);
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {

@@ -12,16 +12,19 @@ import com.mcstudio.bridge.protocol.S2CPacket;
 import com.mcstudio.bridge.state.BridgeState;
 
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.ScheduledFuture;
 
@@ -32,6 +35,13 @@ import io.netty.util.concurrent.ScheduledFuture;
 public final class BridgeServer {
     private static final Logger LOGGER = LoggerFactory.getLogger("MC-Studio Bridge");
     private static final long STATUS_INTERVAL_MS = 100; // 10 Hz
+    /** Set on connections that sent CAMERA_STREAM(true). */
+    static final AttributeKey<Boolean> STREAMING = AttributeKey.valueOf("mcsb-streaming");
+    /**
+     * A client that cannot keep up stops receiving video frames once this much is queued, instead of the server
+     * buffering frames without bound (latest-wins, like everything else on the video path).
+     */
+    private static final WriteBufferWaterMark WATER_MARK = new WriteBufferWaterMark(256 * 1024, 1024 * 1024);
 
     private final String host;
     private final int port;
@@ -72,6 +82,7 @@ public final class BridgeServer {
                 .group(bossGroup, workerGroup)
                 .channel(NioServerSocketChannel.class)
                 .childOption(ChannelOption.TCP_NODELAY, true)
+                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, WATER_MARK)
                 .childHandler(new BridgeChannelInitializer(this));
 
         CompletableFuture<Integer> result = new CompletableFuture<>();
@@ -120,6 +131,20 @@ public final class BridgeServer {
         return group == null ? 0 : group.size();
     }
 
+    /** True if a dashboard other than {@code self} is still connected (the group may not have dropped {@code self} yet). */
+    boolean hasOtherClients(Channel self) {
+        ChannelGroup group = clients;
+        if (group == null) {
+            return false;
+        }
+        for (Channel channel : group) {
+            if (channel != self && channel.isActive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void scheduleTimers() {
         ScheduledFuture<?> rates = workerGroup.next()
                 .scheduleAtFixedRate(state::rollRates, 1, 1, TimeUnit.SECONDS);
@@ -137,9 +162,44 @@ public final class BridgeServer {
         }
         S2CPacket.Status status = new S2CPacket.Status(
                 Math.max(0, state.lastAppliedSeq()), state.rxHz(), state.applyHz(), state.targetFound(),
-                state.targetDesc());
+                state.targetDesc(), state.anchor());
+        broadcast(status);
+    }
+
+    /** Sends a packet to every connected dashboard. Thread-safe; callable from game threads. */
+    public void broadcast(S2CPacket packet) {
+        ChannelGroup group = clients;
+        if (group == null || group.isEmpty()) {
+            return;
+        }
         // ChannelGroup duplicates the buffer per channel, so one encode serves every client.
-        clients.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(PacketCodec.encodeS2C(status))));
+        group.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(PacketCodec.encodeS2C(packet))));
+    }
+
+    /**
+     * Sends a video frame to the connections that subscribed with CAMERA_STREAM. A connection whose socket buffer is
+     * above the high water mark skips this frame. Called on the encoder thread.
+     *
+     * @return number of connections the frame was written to
+     */
+    public int broadcastVideo(S2CPacket.VideoFrame frame) {
+        ChannelGroup group = clients;
+        if (group == null || group.isEmpty()) {
+            return 0;
+        }
+        ByteBuf encoded = Unpooled.wrappedBuffer(PacketCodec.encodeS2C(frame));
+        int sent = 0;
+        try {
+            for (Channel channel : group) {
+                if (Boolean.TRUE.equals(channel.attr(STREAMING).get()) && channel.isWritable()) {
+                    channel.writeAndFlush(new BinaryWebSocketFrame(encoded.retainedDuplicate()));
+                    sent++;
+                }
+            }
+        } finally {
+            encoded.release();
+        }
+        return sent;
     }
 
     // ---------------------------------------------------------------- accessors for handlers

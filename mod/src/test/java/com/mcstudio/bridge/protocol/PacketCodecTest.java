@@ -83,9 +83,83 @@ class PacketCodecTest {
 
     @Test
     void statusBytes() {
-        // [0x90, 42, 60, 59, true, ""]
-        assertArrayEquals(hex("96cc902a3c3bc3a0"),
+        // [0x90, 42, 60, 59, true, "", nil]
+        assertArrayEquals(hex("97cc902a3c3bc3a0c0"),
                 PacketCodec.encodeS2C(new S2CPacket.Status(42, 60, 59, true, "")));
+    }
+
+    // ---------------------------------------------------------------- v4 (camera); same bytes in packets.test.ts
+
+    static final String POSE_HEX = "cb3ff8000000000000" + "cb4050000000000000" + "cbc002000000000000"
+            + "ca42b40000" + "cac1700000" + "ca00000000" + "ca428c0000";
+    static final CameraPose POSE = new CameraPose(1.5, 64, -2.25, 90, -15, 0, 70);
+
+    @Test
+    void statusWithAnchorBytes() throws ProtocolException {
+        // [0x90, 42, 60, 59, true, "", [10.5, 64.0, -3.0, 90f]]
+        String bytes = "97cc902a3c3bc3a0" + "94cb4025000000000000cb4050000000000000cbc008000000000000ca42b40000";
+        S2CPacket.Status status = new S2CPacket.Status(42, 60, 59, true, "", new S2CPacket.Anchor(10.5, 64, -3, 90));
+        assertArrayEquals(hex(bytes), PacketCodec.encodeS2C(status));
+        assertEquals(status, PacketCodec.decodeS2C(hex(bytes)));
+        // a v3 STATUS without the anchor still decodes
+        assertEquals(new S2CPacket.Status(42, 60, 59, true, ""), PacketCodec.decodeS2C(hex("96cc902a3c3bc3a0")));
+    }
+
+    @Test
+    void decodesGoldenCameraPackets() throws ProtocolException {
+        assertEquals(new C2SPacket.CameraStream(true), PacketCodec.decodeC2S(hex("9215c3")));
+        assertEquals(new C2SPacket.CameraStream(false), PacketCodec.decodeC2S(hex("9215c2")));
+        assertEquals(new C2SPacket.SetVirtualCamera(null), PacketCodec.decodeC2S(hex("9216c2")));
+        assertEquals(new C2SPacket.SetVirtualCamera(POSE), PacketCodec.decodeC2S(hex("9916c3" + POSE_HEX)));
+        // inactive with stale pose fields: the fields are ignored
+        assertEquals(new C2SPacket.SetVirtualCamera(null), PacketCodec.decodeC2S(hex("9916c2" + POSE_HEX)));
+        // integer encodings are accepted too: [0x16, true, 1, 64, -2, 90, -15, 0, 70]
+        assertEquals(new C2SPacket.SetVirtualCamera(new CameraPose(1, 64, -2, 90, -15, 0, 70)),
+                PacketCodec.decodeC2S(hex("9916c301" + "40" + "fe" + "5a" + "f1" + "00" + "46")));
+    }
+
+    @Test
+    void cameraPacketsRoundTrip() throws ProtocolException {
+        for (C2SPacket packet : new C2SPacket[] {
+                new C2SPacket.CameraStream(true),
+                new C2SPacket.SetVirtualCamera(null),
+                new C2SPacket.SetVirtualCamera(new CameraPose(-29_999_984.25, -64, 12345.678, -179.5f, 89.9f, 15f, 30f)),
+        }) {
+            assertEquals(packet, PacketCodec.decodeC2S(PacketCodec.encodeC2S(packet)));
+        }
+        assertArrayEquals(hex("9916c3" + POSE_HEX), PacketCodec.encodeC2S(new C2SPacket.SetVirtualCamera(POSE)));
+    }
+
+    @Test
+    void cameraSnapshotBytes() throws ProtocolException {
+        byte[] bytes = hex("98cc93" + POSE_HEX);
+        assertArrayEquals(bytes, PacketCodec.encodeS2C(new S2CPacket.CameraSnapshot(POSE)));
+        assertEquals(new S2CPacket.CameraSnapshot(POSE), PacketCodec.decodeS2C(bytes));
+    }
+
+    @Test
+    void videoFrameBytes() throws ProtocolException {
+        // [0x92, 7, 640, 360, 0, bin(FF D8 FF D9)]
+        byte[] bytes = hex("96cc9207cd0280cd016800c404ffd8ffd9");
+        byte[] jpeg = hex("ffd8ffd9");
+        assertArrayEquals(bytes, PacketCodec.encodeS2C(new S2CPacket.VideoFrame(7, 640, 360, 0, jpeg)));
+        S2CPacket.VideoFrame decoded = (S2CPacket.VideoFrame) PacketCodec.decodeS2C(bytes);
+        assertEquals(7, decoded.frameId());
+        assertEquals(640, decoded.width());
+        assertEquals(360, decoded.height());
+        assertEquals(Protocol.VIDEO_MODE_WORLD, decoded.mode());
+        assertArrayEquals(jpeg, decoded.jpeg());
+    }
+
+    @Test
+    void rejectsBadCameraPoses() {
+        // fov 0 and fov 171
+        assertCode(Protocol.ERR_MALFORMED, "9916c3" + POSE_HEX.replace("ca428c0000", "ca00000000"));
+        assertCode(Protocol.ERR_MALFORMED, "9916c3" + POSE_HEX.replace("ca428c0000", "ca432b0000"));
+        // NaN x
+        assertCode(Protocol.ERR_MALFORMED, "9916c3" + POSE_HEX.replace("cb3ff8000000000000", "cb7ff8000000000000"));
+        // active but pose fields missing
+        assertCode(Protocol.ERR_MALFORMED, "9316c301");
     }
 
     @Test

@@ -24,3 +24,7 @@ so the MC-Studio web dashboard can pose actors and the player in real time.
     versionRange="${minecraft_version_range}"
     ordering="NONE"
     side="BOTH"
+
+# Client-only mixins for the virtual camera pass (see docs/phase4-camera.md).
+[[mixins]]
+config="${mod_id}.mixins.json"

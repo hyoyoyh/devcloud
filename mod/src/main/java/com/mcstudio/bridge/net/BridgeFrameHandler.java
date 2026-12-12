@@ -58,6 +58,8 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
             case C2SPacket.SetModel model -> server.poseSink().accept(model);
             case C2SPacket.ResetPose reset -> server.poseSink().accept(reset);
             case C2SPacket.Ping ping -> send(ctx, new S2CPacket.Pong(ping.clientTime()));
+            case C2SPacket.CameraStream stream -> setStreaming(ctx, stream.enabled());
+            case C2SPacket.SetVirtualCamera camera -> server.state().setVirtualCamera(camera.pose());
             case C2SPacket.Hello hello -> {
                 if (hello.protocolVersion() != Protocol.VERSION) {
                     send(ctx, new S2CPacket.Error(Protocol.ERR_PROTOCOL_MISMATCH,
@@ -77,9 +79,23 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
         server.poseSink().accept(packet);
     }
 
+    /** Keeps BridgeState.streamSubscribers equal to the number of channels with the STREAMING flag. */
+    private void setStreaming(ChannelHandlerContext ctx, boolean on) {
+        Boolean before = ctx.channel().attr(BridgeServer.STREAMING).getAndSet(on);
+        boolean was = Boolean.TRUE.equals(before);
+        if (was != on) {
+            server.state().addStreamSubscriber(on ? 1 : -1);
+        }
+    }
+
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         BridgeServer.logger().info("Dashboard disconnected from {}", ctx.channel().remoteAddress());
+        setStreaming(ctx, false);
+        // The dashboard drives the virtual camera; with no dashboard left the stream falls back to the main view.
+        if (!server.hasOtherClients(ctx.channel())) {
+            server.state().setVirtualCamera(null);
+        }
         super.channelInactive(ctx);
     }
 

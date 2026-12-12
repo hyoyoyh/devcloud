@@ -1,15 +1,20 @@
 import {
   decodeS2C,
+  encodeCameraStream,
   encodeHello,
   encodePing,
   encodeResetPose,
   encodeSetBones,
   encodeSetModel,
+  encodeSetVirtualCamera,
   encodeUploadModel,
   MAX_BONES_PER_PACKET,
   type ModelStatus,
   type Bone,
   type BridgeError,
+  type CameraPose,
+  type CameraSnapshot,
+  type VideoFrame,
   type Frame,
   type Status,
   type Target,
@@ -65,6 +70,11 @@ export class BridgeClient {
   private rateTimer: ReturnType<typeof setInterval> | undefined;
   private stopped = true;
   private openHandlers = new Set<() => void>();
+  // Video frames (24 Hz, tens of kB) and snapshots go to listeners, not into the React snapshot.
+  private videoHandlers = new Set<(frame: VideoFrame) => void>();
+  private snapshotHandlers = new Set<(snapshot: CameraSnapshot) => void>();
+  /** Wanted stream state; re-sent on every (re)connect because the mod's subscription is per connection. */
+  private streamWanted = false;
 
   constructor(private readonly url: string) {}
 
@@ -99,6 +109,35 @@ export class BridgeClient {
   onOpen(handler: () => void): () => void {
     this.openHandlers.add(handler);
     return () => this.openHandlers.delete(handler);
+  }
+
+  onVideoFrame(handler: (frame: VideoFrame) => void): () => void {
+    this.videoHandlers.add(handler);
+    return () => this.videoHandlers.delete(handler);
+  }
+
+  /** F9 in game: the in-game camera to key at the playhead. */
+  onCameraSnapshot(handler: (snapshot: CameraSnapshot) => void): () => void {
+    this.snapshotHandlers.add(handler);
+    return () => this.snapshotHandlers.delete(handler);
+  }
+
+  /** Subscribes this connection to the 24 fps camera stream (kept across reconnects). */
+  setStreamEnabled(enabled: boolean): void {
+    this.streamWanted = enabled;
+    this.sendCommand(encodeCameraStream(enabled));
+  }
+
+  /**
+   * Current virtual camera pose (null = off, the stream mirrors the player's view). Like bones, a frame is skipped
+   * rather than queued when the socket is backed up; the caller sends again on the next change.
+   */
+  sendVirtualCamera(pose: CameraPose | null): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (pose && ws.bufferedAmount > MAX_BUFFERED_BYTES) return false;
+    ws.send(encodeSetVirtualCamera(pose));
+    return true;
   }
 
   /** Streams bone transforms. @returns false if not sent (not connected, or socket backed up). */
@@ -160,6 +199,7 @@ export class BridgeClient {
       ws.send(encodeHello('mcstudio-web'));
       this.sendPing();
       this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
+      if (this.streamWanted) ws.send(encodeCameraStream(true));
       this.openHandlers.forEach((h) => h());
     };
 
@@ -184,6 +224,12 @@ export class BridgeClient {
           break;
         case 'modelStatus':
           this.update({ modelStatus: packet });
+          break;
+        case 'videoFrame':
+          this.videoHandlers.forEach((h) => h(packet));
+          break;
+        case 'cameraSnapshot':
+          this.snapshotHandlers.forEach((h) => h(packet));
           break;
         case 'error':
           console.warn('[bridge] mod reported error', packet);

@@ -1,3 +1,7 @@
 {
-  "entity.mcstudio_bridge.studio_actor": "Studio Actor"
+  "entity.mcstudio_bridge.studio_actor": "Studio Actor",
+  "key.categories.mcstudio_bridge": "MC-Studio Bridge",
+  "key.mcstudio_bridge.camera_snapshot": "Send camera key to dashboard",
+  "message.mcstudio_bridge.camera_snapshot": "Camera key sent (%s, FOV %s)",
+  "message.mcstudio_bridge.no_dashboard": "MC-Studio dashboard is not connected"
 }

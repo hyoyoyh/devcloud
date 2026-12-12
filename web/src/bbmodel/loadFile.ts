@@ -19,8 +19,12 @@ export function modelIdFromFileName(fileName: string): string {
 
 export async function loadBbModelFile(file: File): Promise<LoadedFile> {
   if (!/\.bbmodel$/i.test(file.name)) throw new BbModelError('.bbmodel 파일만 지원합니다');
-  if (file.size > MAX_UPLOAD_BYTES) throw new BbModelError(`파일이 너무 큽니다 (최대 ${MAX_UPLOAD_BYTES / 1024 / 1024} MiB)`);
-  const data = new Uint8Array(await file.arrayBuffer());
+  return loadedFileFromBytes(modelIdFromFileName(file.name), file.name, new Uint8Array(await file.arrayBuffer()));
+}
+
+/** Parses original .bbmodel bytes (from a dropped file or a .mcstudio project). */
+export function loadedFileFromBytes(id: string, fileName: string, data: Uint8Array<ArrayBuffer>): LoadedFile {
+  if (data.length > MAX_UPLOAD_BYTES) throw new BbModelError(`파일이 너무 큽니다 (최대 ${MAX_UPLOAD_BYTES / 1024 / 1024} MiB)`);
   const model = parseBbModel(new TextDecoder().decode(data));
-  return { id: modelIdFromFileName(file.name), fileName: file.name, model, data };
+  return { id, fileName, model, data };
 }

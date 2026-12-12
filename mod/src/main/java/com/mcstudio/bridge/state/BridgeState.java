@@ -1,12 +1,24 @@
 package com.mcstudio.bridge.state;
 
-/** Bridge statistics shared by the Netty threads (writers of rx) and the render thread (writer of apply). */
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.mcstudio.bridge.protocol.CameraPose;
+import com.mcstudio.bridge.protocol.S2CPacket;
+
+/**
+ * State shared by the Netty threads and the game threads: statistics (Netty writes rx, the render thread writes apply),
+ * the selected entity (client tick writes), and the virtual camera (Netty writes, the render thread reads).
+ * Every field is a volatile reference to an immutable value or an atomic counter.
+ */
 public final class BridgeState {
     private final RateCounter rxRate = new RateCounter();
     private final RateCounter applyRate = new RateCounter();
     private volatile long lastAppliedSeq = -1;
     private volatile boolean targetFound;
     private volatile String targetDesc = "";
+    private volatile S2CPacket.Anchor anchor;
+    private volatile CameraPose virtualCamera;
+    private final AtomicInteger streamSubscribers = new AtomicInteger();
 
     /** A pose packet arrived from the dashboard. */
     public void recordReceived() {
@@ -42,6 +54,33 @@ public final class BridgeState {
     public void setTarget(boolean found, String description) {
         this.targetFound = found;
         this.targetDesc = description;
+    }
+
+    /** World position and body yaw of the selected entity; null when it is not loaded. */
+    public void setAnchor(S2CPacket.Anchor anchor) {
+        this.anchor = anchor;
+    }
+
+    public S2CPacket.Anchor anchor() {
+        return anchor;
+    }
+
+    /** Pose sampled by the dashboard; null = virtual camera off (the stream mirrors the main view). */
+    public void setVirtualCamera(CameraPose pose) {
+        this.virtualCamera = pose;
+    }
+
+    public CameraPose virtualCamera() {
+        return virtualCamera;
+    }
+
+    /** Connections that asked for VIDEO_FRAME packets; the game captures nothing while this is 0. */
+    public void addStreamSubscriber(int delta) {
+        streamSubscribers.addAndGet(delta);
+    }
+
+    public int streamSubscribers() {
+        return streamSubscribers.get();
     }
 
     public long lastAppliedSeq() {

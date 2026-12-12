@@ -9,7 +9,10 @@ import {
   encodeSetHeadRot,
   encodeSetModel,
   encodeUploadModel,
+  encodeCameraStream,
+  encodeSetVirtualCamera,
   IDENTITY_BONE,
+  SET_VIRTUAL_CAMERA_SIZE,
   MODEL_ID,
   Target,
 } from './packets';
@@ -44,7 +47,7 @@ describe('C2S encoding', () => {
   });
 
   it('encodes HELLO, PING, SET_MODEL and RESET_POSE', () => {
-    expect(decode(encodeHello('web'))).toEqual([0x01, 3, 'web']);
+    expect(decode(encodeHello('web'))).toEqual([0x01, 4, 'web']);
     expect(decode(encodePing(1234.5))).toEqual([0x02, 1234.5]);
     expect(decode(encodeSetModel(Target.PLAYER, 'bbmodel:dragon'))).toEqual([0x12, 1, 'bbmodel:dragon']);
     expect(decode(encodeResetPose(Target.SELECTED))).toEqual([0x13, 0]);
@@ -58,14 +61,15 @@ describe('C2S encoding', () => {
 
 describe('S2C decoding', () => {
   it('decodes STATUS bytes produced by the Java encoder', () => {
-    // PacketCodecTest.statusBytes
-    expect(decodeS2C(unhex('96cc902a3c3bc3a0'))).toEqual({
+    // PacketCodecTest.statusBytes (v4 appends a nil anchor)
+    expect(decodeS2C(unhex('97cc902a3c3bc3a0c0'))).toEqual({
       type: 'status',
       lastAppliedSeq: 42,
       rxHz: 60,
       applyHz: 59,
       targetFound: true,
       targetDesc: '',
+      anchor: null,
     });
   });
 
@@ -94,5 +98,37 @@ describe('model upload', () => {
   it('decodes MODEL_STATUS', () => {
     const bytes = Uint8Array.from([0x94, 0xcc, 0x91, 0xa1, 0x78, 0xc3, 0xa0]); // [0x91, "x", true, ""]
     expect(decodeS2C(bytes)).toEqual({ type: 'modelStatus', modelId: 'x', ok: true, message: '' });
+  });
+});
+
+// v4 camera packets: the same bytes are checked by PacketCodecTest (POSE_HEX & co.) and listed in docs/protocol.md.
+describe('camera packets (v4)', () => {
+  const POSE_HEX =
+    'cb3ff8000000000000' + 'cb4050000000000000' + 'cbc002000000000000' +
+    'ca42b40000' + 'cac1700000' + 'ca00000000' + 'ca428c0000';
+  const POSE = { x: 1.5, y: 64, z: -2.25, yaw: 90, pitch: -15, roll: 0, fov: 70 };
+
+  it('encodes CAMERA_STREAM and SET_VIRTUAL_CAMERA like the golden vectors', () => {
+    expect(hex(encodeCameraStream(true))).toBe('9215c3');
+    expect(hex(encodeCameraStream(false))).toBe('9215c2');
+    expect(hex(encodeSetVirtualCamera(null))).toBe('9216c2');
+    const active = encodeSetVirtualCamera(POSE);
+    expect(active.length).toBe(SET_VIRTUAL_CAMERA_SIZE);
+    expect(hex(active)).toBe('9916c3' + POSE_HEX);
+    // keeps world coordinates exact (float64), unlike the float32 bone values
+    expect(decode(encodeSetVirtualCamera({ ...POSE, x: -29999984.123 }))).toEqual([0x16, true, -29999984.123, 64, -2.25, 90, -15, 0, 70]);
+  });
+
+  it('decodes CAMERA_SNAPSHOT, VIDEO_FRAME and STATUS with an anchor', () => {
+    expect(decodeS2C(unhex('98cc93' + POSE_HEX))).toEqual({ type: 'cameraSnapshot', pose: POSE });
+    const frame = decodeS2C(unhex('96cc9207cd0280cd016800c404ffd8ffd9'));
+    expect(frame).toMatchObject({ type: 'videoFrame', frameId: 7, width: 640, height: 360, mode: 0 });
+    expect(frame.type === 'videoFrame' && hex(frame.jpeg)).toBe('ffd8ffd9');
+    const status = decodeS2C(
+      unhex('97cc902a3c3bc3a0' + '94cb4025000000000000cb4050000000000000cbc008000000000000ca42b40000'),
+    );
+    expect(status).toMatchObject({ type: 'status', anchor: { x: 10.5, y: 64, z: -3, bodyYaw: 90 } });
+    expect(decodeS2C(unhex('97cc902a3c3bc3a0c0'))).toMatchObject({ type: 'status', anchor: null });
+    expect(decodeS2C(unhex('96cc902a3c3bc3a0'))).toMatchObject({ type: 'status', anchor: null }); // v3 mod
   });
 });

@@ -1,7 +1,9 @@
 import { useRef } from 'react';
+import { CAMERA_TRACK, findCameraKey, type CameraTrack } from '../timeline/camera';
 import { findKey, MAX_LENGTH, type BezierHandles, type Interp, type Timeline as TimelineData } from '../timeline/model';
 import { BezierEditor } from './BezierEditor';
 
+/** A key on the timeline: `bone` is a bone name, or CAMERA_TRACK for a camera key. */
 export interface KeyRef {
   bone: string;
   frame: number;
@@ -9,6 +11,8 @@ export interface KeyRef {
 
 interface Props {
   timeline: TimelineData;
+  /** Shown as its own row above the bone tracks (keys come from F9 in game). */
+  camera: CameraTrack;
   /** Playhead; fractional while playing. */
   frame: number;
   playing: boolean;
@@ -53,11 +57,14 @@ export function Timeline(p: Props) {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) p.onSeek(frameAt(e.clientX));
   };
 
+  const keyAt = (bone: string, f: number) =>
+    bone === CAMERA_TRACK ? findCameraKey(p.camera, f) : findKey(timeline, bone, f);
+
   const keyDown = (bone: string, kf: number) => (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     keyDrag.current = { bone, frame: kf };
-    p.onSelectBone(bone);
+    if (bone !== CAMERA_TRACK) p.onSelectBone(bone);
     p.onSelectKey({ bone, frame: kf });
     p.onSeek(kf);
   };
@@ -66,7 +73,7 @@ export function Timeline(p: Props) {
     if (!k || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const to = Math.max(0, Math.min(timeline.length, frameAt(e.clientX)));
     // Never drop a key on top of another one: that would silently delete it.
-    if (to === k.frame || findKey(timeline, k.bone, to)) return;
+    if (to === k.frame || keyAt(k.bone, to)) return;
     p.onMoveKey(k, to);
     keyDrag.current = { bone: k.bone, frame: to };
   };
@@ -74,7 +81,8 @@ export function Timeline(p: Props) {
     keyDrag.current = null;
   };
 
-  const sel = p.selectedKey ? findKey(timeline, p.selectedKey.bone, p.selectedKey.frame) : undefined;
+  const sel = p.selectedKey ? keyAt(p.selectedKey.bone, p.selectedKey.frame) : undefined;
+  const cameraSelected = p.selectedKey?.bone === CAMERA_TRACK;
   const hasKeyHere = findKey(timeline, p.bone, Math.round(frame)) !== undefined;
   const ticks: number[] = [];
   const step = timeline.length > 600 ? 100 : timeline.length > 240 ? 30 : timeline.length > 60 ? 10 : 5;
@@ -149,6 +157,9 @@ export function Timeline(p: Props) {
       <div className="tl-body">
         <div className="tl-labels">
           <div className="tl-ruler-label">{(frame / timeline.fps).toFixed(2)}s</div>
+          <div className="tl-label tl-camera-label" title="게임에서 F9를 누르면 플레이헤드 프레임에 카메라 키가 들어갑니다">
+            🎥 카메라
+          </div>
           {timeline.tracks.map((t) => (
             <button
               type="button"
@@ -168,6 +179,24 @@ export function Timeline(p: Props) {
                   {f}
                 </span>
               ))}
+            </div>
+            <div className="tl-track tl-camera" data-testid="tl-camera" onPointerDown={scrub} onPointerMove={scrubMove}>
+              {p.camera.keys.map((k) => {
+                const isSel = cameraSelected && p.selectedKey?.frame === k.frame;
+                return (
+                  <button
+                    type="button"
+                    key={k.frame}
+                    className={`tl-key camera${isSel ? ' selected' : ''}${k.interp === 'bezier' ? ' bezier' : ''}`}
+                    style={{ left: pct(k.frame, timeline.length) }}
+                    data-testid={`camkey-${k.frame}`}
+                    title={`카메라 · 프레임 ${k.frame} · FOV ${k.pose.fov.toFixed(0)}° · ${k.interp === 'bezier' ? '베지어' : '선형'}`}
+                    onPointerDown={keyDown(CAMERA_TRACK, k.frame)}
+                    onPointerMove={keyMove}
+                    onPointerUp={keyUp}
+                  />
+                );
+              })}
             </div>
             {timeline.tracks.map((t) => (
               <div
@@ -207,7 +236,7 @@ export function Timeline(p: Props) {
           {sel && p.selectedKey ? (
             <>
               <h3 className="bone-title">
-                {p.selectedKey.bone} · 프레임 {sel.frame}
+                {cameraSelected ? '🎥 카메라' : p.selectedKey.bone} · 프레임 {sel.frame}
               </h3>
               <div className="row">
                 <label className="toggle">
@@ -234,7 +263,9 @@ export function Timeline(p: Props) {
               {sel.interp === 'bezier' ? (
                 <BezierEditor handles={sel.bezier} onChange={(bezier) => p.onInterp({ bezier })} />
               ) : (
-                <p className="muted small">이 키에서 다음 키까지 일정한 속도로 움직입니다.</p>
+                <p className="muted small">
+                  이 키에서 다음 키까지 일정한 속도로 움직입니다.{cameraSelected && ' 이동 경로 모양은 카메라 패널의 “부드러운 경로”로 정합니다.'}
+                </p>
               )}
             </>
           ) : (

@@ -30,4 +30,12 @@ public sealed interface C2SPacket {
     /** A complete {@code .bbmodel} file (UTF-8 JSON) to register under {@code modelId}; see {@code ModelIds}. */
     record UploadModel(String modelId, byte[] data) implements C2SPacket {
     }
+
+    /** This connection wants (or no longer wants) VIDEO_FRAME packets. */
+    record CameraStream(boolean enabled) implements C2SPacket {
+    }
+
+    /** {@code pose} null = virtual camera off (the stream mirrors the main view). */
+    record SetVirtualCamera(CameraPose pose) implements C2SPacket {
+    }
 }
