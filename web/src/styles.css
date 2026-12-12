@@ -149,3 +149,6 @@ main { max-width: 1480px; }
 .bezier-handle { fill: var(--warning); stroke: #0b0b0a; cursor: grab; }
 .bezier-presets { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .bezier-presets button { padding: 2px 6px; font-size: 11px; }
+
+/* Phase 3B: IK */
+.studio-right { display: flex; flex-direction: column; gap: 16px; }

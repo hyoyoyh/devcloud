@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { boneNames } from './bbmodel/parser';
 import { loadBbModelFile, type LoadedFile } from './bbmodel/loadFile';
 import { ConnectionStatus } from './components/ConnectionStatus';
+import { IkPanel } from './components/IkPanel';
 import { ModelLoader } from './components/ModelLoader';
 import { ModelPanel } from './components/ModelPanel';
 import { Outliner } from './components/Outliner';
@@ -14,6 +15,7 @@ import { sinePose, usePoseLoop, type PoseGenerator, type PoseMap } from './hooks
 import { useTimelinePlayer } from './hooks/useTimelinePlayer';
 import { BridgeClient } from './net/BridgeClient';
 import { BONE_NAME, DEFAULT_URL, IDENTITY_BONE, Target, type Bone } from './protocol/packets';
+import { ikChain as buildIkChain, maxRotated } from './ik/chain';
 import {
   deleteKey,
   emptyTimeline,
@@ -78,26 +80,41 @@ export default function App() {
   live.current.playing = player.playing;
   live.current.frame = player.frame;
 
-  /** A bone was edited by hand (slider / gizmo): with auto-key on, it becomes a key at the playhead. */
-  const commitBone = useCallback(
-    (name: string, value: Bone) => {
-      setPose((p) => ({ ...p, [name]: value }));
-      if (!autoKey || live.current.playing) return;
+  /** Bones were edited by hand (slider / gizmo / IK): with auto-key on, each becomes a key at the playhead. */
+  const commitBones = useCallback(
+    (entries: ReadonlyArray<readonly [string, Bone]>) => {
+      setPose((p) => ({ ...p, ...Object.fromEntries(entries) }));
+      if (!autoKey || live.current.playing || entries.length === 0) return;
       const frame = Math.round(live.current.frame);
-      setTimeline((tl) => setKey(tl, name, frame, value));
-      setSelectedKey({ bone: name, frame });
+      setTimeline((tl) => entries.reduce((acc, [name, value]) => setKey(acc, name, frame, value), tl));
+      setSelectedKey({ bone: entries[entries.length - 1][0], frame });
     },
     [autoKey],
   );
   const onSliderPose = (next: PoseMap) => {
-    if (bone && next[bone]) commitBone(bone, next[bone]);
+    if (bone && next[bone]) commitBones([[bone, next[bone]]]);
     else setPose(next);
   };
+  const withRotation = (name: string, [rx, ry, rz]: readonly [number, number, number]): [string, Bone] => [
+    name,
+    { ...(poseRef.current[name] ?? IDENTITY_BONE), rx, ry, rz },
+  ];
   const onGizmoRotate = useCallback(
-    (name: string, rx: number, ry: number, rz: number) =>
-      commitBone(name, { ...(poseRef.current[name] ?? IDENTITY_BONE), rx, ry, rz }),
-    [commitBone],
+    (name: string, rx: number, ry: number, rz: number) => commitBones([withRotation(name, [rx, ry, rz])]),
+    [commitBones],
   );
+  const onIkSolve = useCallback(
+    (rotations: Record<string, [number, number, number]>) =>
+      commitBones(Object.entries(rotations).map(([name, r]) => withRotation(name, r))),
+    [commitBones],
+  );
+
+  // IK: the selected bone is the effector; `ikRotated` bones above it rotate.
+  const [ikOn, setIkOn] = useState(false);
+  const [ikRotated, setIkRotated] = useState(2);
+  const root = file?.model.root;
+  const ikNames = useMemo(() => (root && ikOn ? buildIkChain(root, bone, ikRotated) : []), [root, ikOn, bone, ikRotated]);
+  const ikActive = ikNames.length >= 2 && connected && !generating;
 
   const addKey = () => {
     if (!bone) return;
@@ -213,6 +230,8 @@ export default function App() {
               pose={poseRef}
               selectedBone={file ? bone : null}
               gizmoEnabled={connected && !generating}
+              ikChain={ikActive ? ikNames : null}
+              onIkSolve={onIkSolve}
               onPick={setBone}
               onRotate={onGizmoRotate}
             />
@@ -236,6 +255,15 @@ export default function App() {
               setSineMode(on);
             }}
             onReset={reset}
+          />
+          <IkPanel
+            enabled={ikOn}
+            hasModel={!!file}
+            rotated={ikRotated}
+            maxRotated={root && bone ? maxRotated(root, bone) : 0}
+            chain={ikNames}
+            onEnabled={setIkOn}
+            onRotated={setIkRotated}
           />
         </div>
       </div>

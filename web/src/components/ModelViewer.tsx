@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { buildSkeleton, disposeMaterials, loadMaterials, type Skeleton } from '../bbmodel/skeleton';
+import { buildSkeleton, disposeMaterials, loadMaterials, type BoneNode, type Skeleton } from '../bbmodel/skeleton';
 import type { BbModel } from '../bbmodel/types';
 import type { PoseMap } from '../hooks/usePoseLoop';
 import { BONE_NAME, IDENTITY_BONE } from '../protocol/packets';
+import { solveChain } from '../ik/solveChain';
 import { poseEulerFromQuaternion } from '../timeline/boneRotation';
 
 interface Props {
@@ -15,6 +16,12 @@ interface Props {
   selectedBone: string | null;
   /** Rotation gizmo on the selected bone; off while a generator (playback, sine test) drives the pose. */
   gizmoEnabled: boolean;
+  /**
+   * Active IK chain [root-most rotated bone, …, effector]; null when IK is off. The effector's pivot follows a
+   * translate gizmo, and the solved rotations are reported through onIkSolve (the rotation gizmo is off then).
+   */
+  ikChain: string[] | null;
+  onIkSolve: (rotations: Record<string, [number, number, number]>) => void;
   /** A bone was clicked in the viewport. */
   onPick: (bone: string) => void;
   /** The gizmo rotated a bone: new pose rotation in degrees. Called on every pointer move of the drag. */
@@ -25,19 +32,20 @@ interface Api {
   setModel(model: BbModel | null): void;
   setSelected(bone: string | null): void;
   setGizmoEnabled(on: boolean): void;
+  setIkChain(names: string[] | null): void;
 }
 
 /**
  * Three.js viewport. Scene units are blocks, Y up; the model's front (north, -Z) faces the default camera.
  * The pose is applied with the same matrices as the mod's renderer (see bbmodel/skeleton.ts).
  */
-export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, onRotate }: Props) {
+export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, onIkSolve, onPick, onRotate }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   // Read by the long-lived Three.js listeners below; keeps the scene from being rebuilt when handlers change.
-  const callbacks = useRef({ onPick, onRotate });
-  callbacks.current = { onPick, onRotate };
+  const callbacks = useRef({ onPick, onRotate, onIkSolve });
+  callbacks.current = { onPick, onRotate, onIkSolve };
 
   useEffect(() => {
     const el = host.current;
@@ -83,9 +91,35 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
     scene.add(gizmoHelper);
     let dragging = false;
     const dragQuaternion = new THREE.Quaternion(); // pose is applied from React state, which lags a pointer move
+    // IK target: an invisible object that follows the effector's pivot until the user drags it.
+    const ikTarget = new THREE.Object3D();
+    scene.add(ikTarget);
+    const ikGizmo = new TransformControls(camera, renderer.domElement);
+    ikGizmo.setMode('translate');
+    ikGizmo.setSpace('world');
+    ikGizmo.setSize(0.8);
+    const ikHelper = ikGizmo.getHelper();
+    scene.add(ikHelper);
+    let ikDragging = false;
+    let chainNodes: BoneNode[] = [];
+    const ikQuaternions = new Map<THREE.Object3D, THREE.Quaternion>(); // solved this drag, re-applied after applyPose
     gizmo.addEventListener('dragging-changed', (e) => {
       dragging = Boolean((e as unknown as { value: boolean }).value);
-      controls.enabled = !dragging;
+      controls.enabled = !dragging && !ikDragging;
+    });
+    ikGizmo.addEventListener('dragging-changed', (e) => {
+      ikDragging = Boolean((e as unknown as { value: boolean }).value);
+      if (!ikDragging) ikQuaternions.clear();
+      controls.enabled = !dragging && !ikDragging;
+    });
+    ikGizmo.addEventListener('objectChange', () => {
+      const result = solveChain(chainNodes, ikTarget.position, (name) => {
+        const cur = pose.current?.[name] ?? IDENTITY_BONE;
+        return [cur.rx, cur.ry, cur.rz];
+      });
+      if (!result) return;
+      for (const node of chainNodes) if (result.rotations[node.name]) ikQuaternions.set(node.object, node.object.quaternion.clone());
+      callbacks.current.onIkSolve(result.rotations);
     });
 
     let skeleton: Skeleton | null = null;
@@ -98,7 +132,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
       marker.removeFromParent();
       const node = selectedNode();
       node?.object.add(marker);
-      if (node && gizmoOn && BONE_NAME.test(node.name)) gizmo.attach(node.object);
+      if (node && gizmoOn && chainNodes.length < 2 && BONE_NAME.test(node.name)) gizmo.attach(node.object);
       else gizmo.detach();
     };
     gizmo.addEventListener('objectChange', () => {
@@ -114,7 +148,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
     const raycaster = new THREE.Raycaster();
     let press: { x: number; y: number; onGizmo: boolean } | null = null;
     const onPointerDown = (e: PointerEvent) => {
-      press = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: gizmo.dragging } : null;
+      press = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: gizmo.dragging || ikGizmo.dragging } : null;
     };
     const onPointerUp = (e: PointerEvent) => {
       const p = press;
@@ -145,6 +179,8 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
     const clearModel = () => {
       marker.removeFromParent();
       gizmo.detach();
+      ikGizmo.detach();
+      chainNodes = [];
       if (skeleton) {
         scene.remove(skeleton.object);
         skeleton.dispose();
@@ -170,6 +206,18 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
         gizmoOn = on;
         attachMarker();
       },
+      setIkChain(names) {
+        const nodes = (names ?? []).map((n) => skeleton?.bones.find((b) => b.name === n));
+        chainNodes = nodes.length >= 2 && nodes.every(Boolean) ? (nodes as BoneNode[]) : [];
+        if (chainNodes.length >= 2) {
+          skeleton?.object.updateMatrixWorld(true);
+          chainNodes[chainNodes.length - 1].object.getWorldPosition(ikTarget.position);
+          ikGizmo.attach(ikTarget);
+        } else {
+          ikGizmo.detach();
+        }
+        attachMarker(); // the rotation gizmo and the IK gizmo are mutually exclusive
+      },
     };
 
     // Dev-only hook for the Playwright E2E (stripped from production builds): where the selected pivot is on screen,
@@ -184,6 +232,15 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
           return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
         },
         gizmoAxis: () => gizmo.axis,
+        ikAxis: () => ikGizmo.axis,
+        ikScreen(): { x: number; y: number } {
+          const v = ikTarget.position.clone().project(camera);
+          const r = renderer.domElement.getBoundingClientRect();
+          return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+        },
+        ikError: () =>
+          chainNodes.length >= 2 ? chainNodes.at(-1)!.object.getWorldPosition(new THREE.Vector3()).distanceTo(ikTarget.position) : null,
+        tipWorld: () => chainNodes.at(-1)?.object.getWorldPosition(new THREE.Vector3()).toArray(),
       };
     }
 
@@ -203,6 +260,11 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
       frame = requestAnimationFrame(tick);
       skeleton?.applyPose(pose.current ?? {});
       if (dragging && gizmo.object) gizmo.object.quaternion.copy(dragQuaternion);
+      if (ikDragging) for (const [object, q] of ikQuaternions) object.quaternion.copy(q);
+      else if (chainNodes.length >= 2) {
+        skeleton?.object.updateMatrixWorld(true);
+        chainNodes[chainNodes.length - 1].object.getWorldPosition(ikTarget.position); // the target rides on the wrist
+      }
       controls.update();
       renderer.render(scene, camera);
     };
@@ -214,8 +276,9 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
       clearModel();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      scene.remove(gizmoHelper);
+      scene.remove(gizmoHelper, ikHelper, ikTarget);
       gizmo.dispose();
+      ikGizmo.dispose();
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();
@@ -226,7 +289,9 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, o
 
   useEffect(() => api.current?.setModel(model), [model]);
   useEffect(() => api.current?.setSelected(selectedBone), [selectedBone, model]);
+  const ikKey = ikChain?.join('>') ?? '';
   useEffect(() => api.current?.setGizmoEnabled(gizmoEnabled), [gizmoEnabled, model]);
+  useEffect(() => api.current?.setIkChain(ikKey ? ikKey.split('>') : null), [ikKey, model]);
 
   return (
     <div className="viewer" ref={host} data-testid="viewer">
