@@ -13,6 +13,10 @@ public sealed interface S2CPacket {
             implements S2CPacket {
     }
 
+    /** Result of an UPLOAD_MODEL: {@code ok} false carries the parse error in {@code message}. */
+    record ModelStatus(String modelId, boolean ok, String message) implements S2CPacket {
+    }
+
     record Error(int code, String message) implements S2CPacket {
     }
 }

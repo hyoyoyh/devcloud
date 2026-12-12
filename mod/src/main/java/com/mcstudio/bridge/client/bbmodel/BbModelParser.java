@@ -103,6 +103,14 @@ public final class BbModelParser {
 
     private static BbModel.Cube parseCube(JsonObject e) {
         BbModel.Face[] faces = new BbModel.Face[BbModel.FaceDir.values().length];
+        float[] from = vec(e, "from");
+        float[] to = vec(e, "to");
+        float[] uvOffset = new float[] {0, 0};
+        if (e.has("uv_offset") && e.get("uv_offset").isJsonArray()) {
+            JsonArray a = e.getAsJsonArray("uv_offset");
+            uvOffset = new float[] {a.get(0).getAsFloat(), a.get(1).getAsFloat()};
+        }
+        boolean boxUv = bool(e, "box_uv", false);
         if (e.has("faces")) {
             JsonObject f = e.getAsJsonObject("faces");
             for (BbModel.FaceDir dir : BbModel.FaceDir.values()) {
@@ -112,16 +120,44 @@ public final class BbModelParser {
                 }
                 JsonObject face = f.getAsJsonObject(key);
                 JsonElement tex = face.get("texture");
-                if (tex == null || tex.isJsonNull() || !face.has("uv")) {
+                if (tex == null || tex.isJsonNull()) {
                     continue; // untextured face is not drawn, like in Blockbench
                 }
-                JsonArray uv = face.getAsJsonArray("uv");
-                faces[dir.ordinal()] = new BbModel.Face(uv.get(0).getAsFloat(), uv.get(1).getAsFloat(),
-                        uv.get(2).getAsFloat(), uv.get(3).getAsFloat(), tex.getAsInt(), (int) number(face, "rotation", 0));
+                float[] uv;
+                if (face.has("uv") && face.get("uv").isJsonArray()) {
+                    JsonArray a = face.getAsJsonArray("uv");
+                    uv = new float[] {a.get(0).getAsFloat(), a.get(1).getAsFloat(), a.get(2).getAsFloat(), a.get(3).getAsFloat()};
+                } else if (boxUv) {
+                    uv = boxUv(dir, from, to, uvOffset);
+                } else {
+                    continue;
+                }
+                faces[dir.ordinal()] = new BbModel.Face(uv[0], uv[1], uv[2], uv[3], tex.getAsInt(),
+                        (int) number(face, "rotation", 0));
             }
         }
-        return new BbModel.Cube(vec(e, "from"), vec(e, "to"), vec(e, "origin"), vec(e, "rotation"),
-                number(e, "inflate", 0), faces);
+        return new BbModel.Cube(from, to, vec(e, "origin"), vec(e, "rotation"), number(e, "inflate", 0), faces);
+    }
+
+    /**
+     * Minecraft/Blockbench box-UV layout for a cube whose faces carry no explicit {@code uv}: with size (w, h, d)
+     * at offset (u, v) the top row holds up/down and the second row east, north, west, south.
+     */
+    static float[] boxUv(BbModel.FaceDir dir, float[] from, float[] to, float[] offset) {
+        float w = Math.abs(to[0] - from[0]), h = Math.abs(to[1] - from[1]), d = Math.abs(to[2] - from[2]);
+        float u = offset[0], v = offset[1];
+        return switch (dir) {
+            case EAST -> new float[] {u, v + d, u + d, v + d + h};
+            case NORTH -> new float[] {u + d, v + d, u + d + w, v + d + h};
+            case WEST -> new float[] {u + d + w, v + d, u + 2 * d + w, v + d + h};
+            case SOUTH -> new float[] {u + 2 * d + w, v + d, u + 2 * d + 2 * w, v + d + h};
+            case UP -> new float[] {u + d, v, u + d + w, v + d};
+            case DOWN -> new float[] {u + d + w, v, u + d + 2 * w, v + d};
+        };
+    }
+
+    public static BbModel parse(byte[] utf8) throws BbModelException {
+        return parse(new String(utf8, java.nio.charset.StandardCharsets.UTF_8));
     }
 
     static byte[] decodeDataUri(String source) {

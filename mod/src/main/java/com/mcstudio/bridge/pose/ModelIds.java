@@ -31,9 +31,14 @@ public final class ModelIds {
             return PLAYER_NAME.matcher(modelId.substring(PLAYER_PREFIX.length())).matches();
         }
         if (modelId.startsWith(BBMODEL_PREFIX)) {
-            return BBMODEL_ID.matcher(modelId.substring(BBMODEL_PREFIX.length())).matches();
+            return isValidBbmodelId(modelId.substring(BBMODEL_PREFIX.length()));
         }
         return false;
+    }
+
+    /** @param id the part after {@code bbmodel:}; also the file name stem and the UPLOAD_MODEL key */
+    public static boolean isValidBbmodelId(String id) {
+        return BBMODEL_ID.matcher(id).matches();
     }
 
     public static boolean isValidBoneName(String name) {

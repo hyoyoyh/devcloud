@@ -46,7 +46,13 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
             send(ctx, new S2CPacket.Error(e.code(), e.getMessage()));
             return;
         }
+        if (frame.content().readableBytes() > Protocol.MAX_POSE_FRAME_BYTES && !(packet instanceof C2SPacket.UploadModel)) {
+            send(ctx, new S2CPacket.Error(Protocol.ERR_MALFORMED,
+                    "only UPLOAD_MODEL may exceed " + Protocol.MAX_POSE_FRAME_BYTES + " bytes"));
+            return;
+        }
         switch (packet) {
+            case C2SPacket.UploadModel upload -> send(ctx, server.poseSink().uploadModel(upload));
             case C2SPacket.SetHeadRot rot -> receivePose(rot);
             case C2SPacket.SetBones bones -> receivePose(bones);
             case C2SPacket.SetModel model -> server.poseSink().accept(model);

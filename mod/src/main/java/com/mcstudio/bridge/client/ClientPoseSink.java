@@ -4,17 +4,23 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import com.mcstudio.bridge.client.bbmodel.BbModel;
+import com.mcstudio.bridge.client.bbmodel.BbModelException;
+import com.mcstudio.bridge.client.bbmodel.BbModelParser;
 import com.mcstudio.bridge.net.PoseSink;
 import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.protocol.C2SPacket;
+import com.mcstudio.bridge.protocol.S2CPacket;
 
 /** Writes dashboard packets straight into the {@link ClientPoseRegistry} (runs on Netty threads). */
 final class ClientPoseSink implements PoseSink {
     private final ClientPoseRegistry registry;
+    private final ClientModelRegistry models;
     private final ClientTargets targets;
 
-    ClientPoseSink(ClientPoseRegistry registry, ClientTargets targets) {
+    ClientPoseSink(ClientPoseRegistry registry, ClientModelRegistry models, ClientTargets targets) {
         this.registry = registry;
+        this.models = models;
         this.targets = targets;
     }
 
@@ -31,6 +37,22 @@ final class ClientPoseSink implements PoseSink {
             case C2SPacket.ResetPose r -> withTarget(targets.resolve(r.target()), registry::reset);
             default -> {
             }
+        }
+    }
+
+    /** Parses on the Netty thread (no GL here); textures are uploaded later by the render thread. */
+    @Override
+    public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
+        String id = upload.modelId();
+        try {
+            BbModel model = BbModelParser.parse(upload.data());
+            if (!models.put(id, model)) {
+                return new S2CPacket.ModelStatus(id, false, "too many uploaded models (max "
+                        + ClientModelRegistry.MAX_MODELS + ")");
+            }
+            return new S2CPacket.ModelStatus(id, true, "");
+        } catch (BbModelException e) {
+            return new S2CPacket.ModelStatus(id, false, e.getMessage());
         }
     }
 

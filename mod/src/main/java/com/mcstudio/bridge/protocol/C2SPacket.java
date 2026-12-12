@@ -26,4 +26,8 @@ public sealed interface C2SPacket {
     /** Clears every bone transform of the target (the model id is kept). */
     record ResetPose(Target target) implements C2SPacket {
     }
+
+    /** A complete {@code .bbmodel} file (UTF-8 JSON) to register under {@code modelId}; see {@code ModelIds}. */
+    record UploadModel(String modelId, byte[] data) implements C2SPacket {
+    }
 }

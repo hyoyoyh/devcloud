@@ -13,6 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 
 import com.mcstudio.bridge.McStudioBridge;
+import com.mcstudio.bridge.client.ClientBridge;
+import com.mcstudio.bridge.client.ClientModelRegistry;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 
@@ -23,7 +25,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.fml.loading.FMLPaths;
 
 /**
- * Loads {@code <gamedir>/mcstudio/models/<id>.bbmodel} on demand. Parsing runs on a background thread, texture
+ * Resolves {@code bbmodel:<id>}: a model uploaded by the dashboard ({@link ClientModelRegistry}) if there is one,
+ * otherwise {@code <gamedir>/mcstudio/models/<id>.bbmodel}, loaded on demand. Parsing runs on a background thread, texture
  * upload on the render thread; the file is re-checked every 2 s so edits in Blockbench show up after a save.
  * All methods must be called on the render thread.
  */
@@ -39,6 +42,7 @@ public final class BbModelLibrary {
         final String id;
         long checkedAt;
         long lastModified = Long.MIN_VALUE;
+        long uploadVersion = -1;
         CompletableFuture<BbModel> loading;
         LoadedBbModel loaded;
 
@@ -51,9 +55,27 @@ public final class BbModelLibrary {
         return FMLPaths.GAMEDIR.get().resolve("mcstudio").resolve("models");
     }
 
-    /** @return the model, or {@code null} while it loads or if the file is missing/broken (caller falls back). */
+    /**
+     * @return the model, or {@code null} while it loads or if neither an upload nor a file exists / parses
+     *         (caller falls back). A dashboard upload shadows the file of the same id.
+     */
     public static LoadedBbModel get(String id) {
         Entry entry = ENTRIES.computeIfAbsent(id, Entry::new);
+        ClientModelRegistry.Uploaded uploaded = ClientBridge.MODELS.get(id);
+        if (uploaded != null) {
+            if (entry.uploadVersion != uploaded.version()) {
+                entry.uploadVersion = uploaded.version();
+                entry.loading = null; // an older file load must not replace the upload
+                install(entry, uploaded.model(), uploaded.mesh());
+            }
+            return entry.loaded;
+        }
+        if (entry.uploadVersion != -1) { // upload was removed: fall back to the file
+            entry.uploadVersion = -1;
+            entry.lastModified = Long.MIN_VALUE;
+            entry.checkedAt = 0;
+            release(entry);
+        }
         long now = System.currentTimeMillis();
         if (entry.loading == null && now - entry.checkedAt >= RECHECK_MILLIS) {
             entry.checkedAt = now;
@@ -101,12 +123,17 @@ public final class BbModelLibrary {
             LOGGER.warn("Failed to load bbmodel '{}'", entry.id, e);
             return; // keep showing the previous version, if any
         }
+        install(entry, model, BbMesh.bake(model));
+    }
+
+    /** Replaces the entry's model and (re)creates its dynamic textures. Render thread only. */
+    private static void install(Entry entry, BbModel model, BbMesh mesh) {
         release(entry);
         List<ResourceLocation> textures = new ArrayList<>();
         for (int i = 0; i < model.textures().size(); i++) {
             textures.add(upload(entry.id, i, model.textures().get(i)));
         }
-        entry.loaded = new LoadedBbModel(model, textures);
+        entry.loaded = new LoadedBbModel(model, mesh, textures);
         LOGGER.info("Loaded bbmodel '{}' ({} textures)", entry.id, textures.size());
     }
 

@@ -8,6 +8,7 @@ import {
   encodeSetBones,
   encodeSetHeadRot,
   encodeSetModel,
+  encodeUploadModel,
   IDENTITY_BONE,
   MODEL_ID,
   Target,
@@ -43,7 +44,7 @@ describe('C2S encoding', () => {
   });
 
   it('encodes HELLO, PING, SET_MODEL and RESET_POSE', () => {
-    expect(decode(encodeHello('web'))).toEqual([0x01, 2, 'web']);
+    expect(decode(encodeHello('web'))).toEqual([0x01, 3, 'web']);
     expect(decode(encodePing(1234.5))).toEqual([0x02, 1234.5]);
     expect(decode(encodeSetModel(Target.PLAYER, 'bbmodel:dragon'))).toEqual([0x12, 1, 'bbmodel:dragon']);
     expect(decode(encodeResetPose(Target.SELECTED))).toEqual([0x13, 0]);
@@ -74,5 +75,24 @@ describe('S2C decoding', () => {
 
   it('rejects unknown packets', () => {
     expect(() => decodeS2C(unhex('917f'))).toThrow();
+  });
+});
+
+describe('model upload', () => {
+  it('matches the UPLOAD_MODEL golden vector shared with the Java tests', () => {
+    // docs/protocol.md and PacketCodecTest.decodesGoldenUploadModel: id "x", data "{}"
+    expect(hex(encodeUploadModel('x', new TextEncoder().encode('{}')))).toBe('9314a178c4027b7d');
+  });
+
+  it('uses bin16/bin32 for larger models and rejects bad ids', () => {
+    const frame = encodeUploadModel('dragon', new Uint8Array(70_000));
+    expect(frame[0]).toBe(0x93);
+    expect(decode(frame)).toEqual([0x14, 'dragon', expect.any(Uint8Array)]);
+    expect(() => encodeUploadModel('../evil', new Uint8Array(1))).toThrow(RangeError);
+  });
+
+  it('decodes MODEL_STATUS', () => {
+    const bytes = Uint8Array.from([0x94, 0xcc, 0x91, 0xa1, 0x78, 0xc3, 0xa0]); // [0x91, "x", true, ""]
+    expect(decodeS2C(bytes)).toEqual({ type: 'modelStatus', modelId: 'x', ok: true, message: '' });
   });
 });

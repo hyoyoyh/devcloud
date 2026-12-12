@@ -69,6 +69,18 @@ public final class PacketCodec {
                     requireSize(size, 2, "RESET_POSE");
                     yield new C2SPacket.ResetPose(readTarget(u));
                 }
+                case Protocol.C2S_UPLOAD_MODEL -> {
+                    requireSize(size, 3, "UPLOAD_MODEL");
+                    String modelId = u.unpackString();
+                    if (!ModelIds.isValidBbmodelId(modelId)) {
+                        throw malformed("invalid model id: " + modelId);
+                    }
+                    int length = u.unpackBinaryHeader();
+                    if (length > Protocol.MAX_UPLOAD_BYTES) {
+                        throw malformed("model too large: " + length + " bytes");
+                    }
+                    yield new C2SPacket.UploadModel(modelId, u.readPayload(length));
+                }
                 default -> throw new ProtocolException(Protocol.ERR_UNKNOWN_PACKET,
                         String.format("unknown C2S packet type 0x%02X", type));
             };
@@ -127,6 +139,13 @@ public final class PacketCodec {
                     p.packInt(Protocol.C2S_RESET_POSE);
                     p.packInt(r.target().id());
                 }
+                case C2SPacket.UploadModel m -> {
+                    p.packArrayHeader(3);
+                    p.packInt(Protocol.C2S_UPLOAD_MODEL);
+                    p.packString(m.modelId());
+                    p.packBinaryHeader(m.data().length);
+                    p.writePayload(m.data());
+                }
             }
             return p.toByteArray();
         } catch (IOException e) {
@@ -159,6 +178,13 @@ public final class PacketCodec {
                     p.packInt(s.applyHz());
                     p.packBoolean(s.targetFound());
                     p.packString(s.targetDesc());
+                }
+                case S2CPacket.ModelStatus m -> {
+                    p.packArrayHeader(4);
+                    p.packInt(Protocol.S2C_MODEL_STATUS);
+                    p.packString(m.modelId());
+                    p.packBoolean(m.ok());
+                    p.packString(m.message());
                 }
                 case S2CPacket.Error err -> {
                     p.packArrayHeader(3);
@@ -198,6 +224,10 @@ public final class PacketCodec {
                     boolean found = u.unpackBoolean();
                     String desc = size >= 6 ? u.unpackString() : "";
                     yield new S2CPacket.Status(lastSeq, rx, apply, found, desc);
+                }
+                case Protocol.S2C_MODEL_STATUS -> {
+                    requireSize(size, 4, "MODEL_STATUS");
+                    yield new S2CPacket.ModelStatus(u.unpackString(), u.unpackBoolean(), u.unpackString());
                 }
                 case Protocol.S2C_ERROR -> {
                     requireSize(size, 3, "ERROR");

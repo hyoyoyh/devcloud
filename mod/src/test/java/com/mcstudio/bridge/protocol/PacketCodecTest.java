@@ -107,4 +107,43 @@ class PacketCodecTest {
     private static void assertCode(int code, String hexBytes) {
         assertEquals(code, assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(hex(hexBytes))).code());
     }
+
+    @Test
+    void uploadModelRoundTripsAndKeepsAllBytes() throws ProtocolException {
+        byte[] data = new byte[300_000];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) (i * 31);
+        }
+        byte[] bytes = PacketCodec.encodeC2S(new C2SPacket.UploadModel("dragon_2", data));
+        assertEquals(0x93, bytes[0] & 0xFF); // fixarray(3)
+        assertEquals(Protocol.C2S_UPLOAD_MODEL, bytes[1]);
+        C2SPacket.UploadModel decoded = (C2SPacket.UploadModel) PacketCodec.decodeC2S(bytes);
+        assertEquals("dragon_2", decoded.modelId());
+        assertArrayEquals(data, decoded.data());
+    }
+
+    @Test
+    void decodesGoldenUploadModel() throws ProtocolException {
+        // 93 14 | a1 'x' | c4 02 '{}'
+        C2SPacket.UploadModel m = (C2SPacket.UploadModel) PacketCodec.decodeC2S(hex("9314a178c4027b7d"));
+        assertEquals("x", m.modelId());
+        assertArrayEquals(new byte[] {'{', '}'}, m.data());
+    }
+
+    @Test
+    void uploadModelRejectsBadIdsAndOversizePayloads() {
+        byte[] badId = PacketCodec.encodeC2S(new C2SPacket.UploadModel("../evil", new byte[0]));
+        assertEquals(Protocol.ERR_MALFORMED, assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(badId)).code());
+        // bin32 header claiming one byte more than allowed, no payload needed to be rejected
+        byte[] huge = hex("9314a178c6" + String.format("%08x", Protocol.MAX_UPLOAD_BYTES + 1));
+        assertEquals(Protocol.ERR_MALFORMED, assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(huge)).code());
+    }
+
+    @Test
+    void modelStatusRoundTrips() throws ProtocolException {
+        S2CPacket.ModelStatus ok = new S2CPacket.ModelStatus("dragon", true, "");
+        assertEquals(ok, PacketCodec.decodeS2C(PacketCodec.encodeS2C(ok)));
+        S2CPacket.ModelStatus bad = new S2CPacket.ModelStatus("dragon", false, "invalid .bbmodel: x");
+        assertEquals(bad, PacketCodec.decodeS2C(PacketCodec.encodeS2C(bad)));
+    }
 }

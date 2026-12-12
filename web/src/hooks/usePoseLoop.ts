@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { BridgeClient } from '../net/BridgeClient';
-import { IDENTITY_BONE, type Bone, type Target } from '../protocol/packets';
+import { BONE_NAME, IDENTITY_BONE, type Bone, type Target } from '../protocol/packets';
 
 /** Bones edited in the dashboard; only these are sent (SET_BONES is a partial update). */
 export type PoseMap = Record<string, Bone>;
@@ -60,7 +60,8 @@ export function usePoseLoop(
       } else if (!dirty.current) {
         return;
       }
-      const bones = Object.entries(current);
+      // The mod rejects a whole packet that contains an invalid bone name.
+      const bones = Object.entries(current).filter(([name]) => BONE_NAME.test(name));
       if (bones.length === 0) {
         dirty.current = false;
         return;

@@ -81,6 +81,38 @@ class BridgeServerTest {
         client.close();
     }
 
+    @Test
+    void largeUploadIsAnsweredButLargePosePacketsAreRejected() throws Exception {
+        server.stop();
+        List<String> uploaded = new CopyOnWriteArrayList<>();
+        server = new BridgeServer("127.0.0.1", 0, state, new PoseSink() {
+            @Override
+            public void accept(C2SPacket packet) {
+                received.add(packet);
+            }
+
+            @Override
+            public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
+                uploaded.add(upload.modelId() + ":" + upload.data().length);
+                return new S2CPacket.ModelStatus(upload.modelId(), true, "");
+            }
+        }, "test-version", "test");
+        port = server.start().get(5, TimeUnit.SECONDS);
+
+        TestClient client = TestClient.connect(port, null);
+        client.send(new C2SPacket.UploadModel("big", new byte[3 * 1024 * 1024]));
+        assertEquals(new S2CPacket.ModelStatus("big", true, ""), client.next(S2CPacket.ModelStatus.class));
+        assertEquals(List.of("big:3145728"), uploaded);
+
+        // A pose packet that is valid MessagePack but larger than 64 KiB (extra bone fields) must be refused.
+        byte[] padded = new byte[Protocol.MAX_POSE_FRAME_BYTES + 100];
+        byte[] head = PacketCodec.encodeC2S(new C2SPacket.Ping(1));
+        System.arraycopy(head, 0, padded, 0, head.length);
+        client.sendRaw(padded);
+        assertEquals(Protocol.ERR_MALFORMED, client.next(S2CPacket.Error.class).code());
+        client.close();
+    }
+
     private void awaitReceived(int count) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (received.size() < count && System.nanoTime() < deadline) {
@@ -151,8 +183,12 @@ class BridgeServerTest {
             return client;
         }
 
+        void sendRaw(byte[] bytes) throws Exception {
+            ws.sendBinary(ByteBuffer.wrap(bytes), true).get(5, TimeUnit.SECONDS);
+        }
+
         void send(C2SPacket packet) throws Exception {
-            ws.sendBinary(ByteBuffer.wrap(PacketCodec.encodeC2S(packet)), true).get(2, TimeUnit.SECONDS);
+            ws.sendBinary(ByteBuffer.wrap(PacketCodec.encodeC2S(packet)), true).get(5, TimeUnit.SECONDS);
         }
 
         /** Returns the next packet of the given type, skipping others (e.g. periodic STATUS). */

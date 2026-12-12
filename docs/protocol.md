@@ -1,4 +1,4 @@
-# MC-Studio Bridge 프로토콜 v2
+# MC-Studio Bridge 프로토콜 v3
 
 웹 대시보드(`/web`)와 모드(`/mod`, **싱글플레이 클라이언트 전용**) 사이의 바이너리 프로토콜 정본입니다.
 코드 상수는 `mod/.../protocol/Protocol.java`와 `web/src/protocol/packets.ts`에 있습니다.
@@ -31,13 +31,15 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 - WebSocket, `ws://127.0.0.1:25580/`. 경로는 `/`로 시작하면 아무 경로나 허용합니다.
 - 서버는 **127.0.0.1에만 바인딩**합니다.
 - 브라우저 `Origin` 헤더가 있으면 `localhost` / `127.0.0.1` / `[::1]` / `null` / `file://`만 허용하고, 나머지는 403으로 거부합니다.
-- **Binary 프레임 1개 = 패킷 1개.** Text 프레임은 `ERROR(4)`로 응답합니다. 최대 프레임 크기는 64 KiB이고 `TCP_NODELAY`를 켭니다.
+- **Binary 프레임 1개 = 패킷 1개.** Text 프레임은 `ERROR(4)`로 응답합니다. `TCP_NODELAY`를 켭니다.
+- 프레임 크기: **`UPLOAD_MODEL`만 최대 16 MiB**, 그 밖의 패킷은 64 KiB입니다. 64 KiB를 넘는 다른 패킷은 `ERROR(2)`로 거부합니다. 핸드셰이크(HTTP)도 64 KiB입니다.
 
 ## 공통 규칙
 
 - 페이로드는 **MessagePack 배열** `[type, ...fields]`입니다.
 - **디코더는 관대하게 동작합니다.** 숫자 필드는 MessagePack 정수/실수 포맷을 모두 받고, 배열 끝에 붙은 추가 필드는 무시합니다(뒤에 추가하는 것은 하위 호환).
 - 필드를 삭제하거나 순서·의미를 바꾸면 `Protocol.VERSION`을 올려야 합니다.
+  - v2 → v3에서 올린 이유: 웹이 `UPLOAD_MODEL`을 필수로 쓰므로, 구형 모드가 조용히 `UNKNOWN_PACKET`을 내는 대신 연결 시 버전 불일치로 알려 주기 위해서입니다. 기존 패킷의 바이트는 바뀌지 않았습니다.
   - v1 → v2에서 올린 이유: target `0`의 의미가 "갑옷 거치대"에서 "선택된 엔티티"로 바뀌었습니다.
 
 ### Target
@@ -64,7 +66,9 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 |---|---|
 | `player` | 플레이어는 자기 스킨, 그 밖의 엔티티는 UUID 기본 스킨(Steve/Alex 등) |
 | `player:<이름>` | 해당 마인크래프트 계정의 스킨. 비동기로 받으며 받기 전에는 기본 스킨 |
-| `bbmodel:<id>` | `<게임 폴더>/mcstudio/models/<id>.bbmodel`. id는 `[A-Za-z0-9_-]{1,64}`. 파일은 2초마다 다시 확인하므로 Blockbench에서 저장하면 반영됩니다 |
+| `bbmodel:<id>` | id는 `[A-Za-z0-9_-]{1,64}`. **`UPLOAD_MODEL`로 올린 모델이 우선**이고, 없으면 `<게임 폴더>/mcstudio/models/<id>.bbmodel`입니다. 파일은 2초마다 다시 확인하므로 Blockbench에서 저장하면 반영됩니다. 업로드한 모델은 메모리에만 있어 게임을 재시작하면 사라지며, 웹이 다시 연결될 때 재전송합니다 |
+
+좌표계, 본 행렬, UV 규칙은 [`bbmodel.md`](bbmodel.md)를 보세요.
 
 ## C2S (Web → Mod)
 
@@ -76,6 +80,14 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 | `0x11` | SET_BONES | `[0x11, seq:uint32, target, bones:[본 트랜스폼…]]` | 최대 60Hz, 한 패킷에 본 최대 64개. **부분 업데이트**(나열한 본만 교체) |
 | `0x12` | SET_MODEL | `[0x12, target, modelId:str]` | 형식이 틀리면 `ERROR(2)` |
 | `0x13` | RESET_POSE | `[0x13, target]` | 모든 본 트랜스폼을 지움. 모델은 유지 |
+| `0x14` | UPLOAD_MODEL | `[0x14, modelId:str, data:bin]` | `.bbmodel` 파일 원본(UTF-8 JSON, 텍스처 Base64 내장)을 `bbmodel:<modelId>`로 등록. `modelId`는 `[A-Za-z0-9_-]{1,64}`, `data`는 최대 16 MiB. 모드가 자기 파서로 해석해 `ClientModelRegistry`에 넣고 `MODEL_STATUS`로 답함. 같은 id로 다시 올리면 교체(텍스처 재업로드). 최대 32개. 형식 오류는 `ERROR(2)` |
+
+> **`UPDATE_BONE_POSE`** 는 `SET_BONES`(`0x11`)의 다른 이름입니다. 부분 업데이트·60Hz·float32 고정 레이아웃이 이미 이 패킷이므로 별도 패킷을 만들지 않았습니다.
+> 웹은 한 번에 64개를 넘는 본을 여러 패킷으로 나눠 보냅니다.
+
+**업로드 순서:** `UPLOAD_MODEL` → `SET_MODEL(target, "bbmodel:<id>")`. 모드는 같은 연결의 패킷을 순서대로 처리하므로 `MODEL_STATUS`를 기다리지 않고 이어 보내도 됩니다. 파싱은 수신 스레드에서 하고(GL 객체 없음), `DynamicTexture` 등록과 메쉬 사용은 다음 렌더 프레임에 렌더 스레드가 합니다.
+
+골든 벡터: `UPLOAD_MODEL`(id `x`, 데이터 `{}`) = `93 14 A1 78 C4 02 7B 7D`.
 
 `seq`는 1부터 시작해 SET_BONES/SET_HEAD_ROT를 보낼 때마다 1씩 증가하고, 2³²−1 다음에는 1로 돌아갑니다.
 
@@ -115,6 +127,7 @@ SET_HEAD_ROT (seq=8000, target=0, 45/−90/0):
 | `0x81` | WELCOME | `[0x81, protoVer:uint, modVer:str, side:str]` | side: `client` / `standalone` |
 | `0x82` | PONG | `[0x82, t:float64]` | PING의 `t`를 그대로 돌려줌 |
 | `0x90` | STATUS | `[0x90, lastSeq:uint32, rxHz:uint16, applyHz:uint16, targetFound:bool, targetDesc:str]` | 10Hz로 브로드캐스트. `targetDesc`는 v2에서 뒤에 추가 |
+| `0x91` | MODEL_STATUS | `[0x91, modelId:str, ok:bool, message:str]` | `UPLOAD_MODEL`의 결과. `ok=false`면 `message`가 파싱 오류(또는 "too many uploaded models") |
 | `0xFF` | ERROR | `[0xFF, code:uint16, msg:str]` | |
 
 - `rxHz`: 직전 1초 동안 받은 SET_BONES/SET_HEAD_ROT 개수

@@ -4,10 +4,15 @@ import { BONE_NAME, IDENTITY_BONE, Target, type Bone } from '../protocol/packets
 
 interface Props {
   pose: PoseMap;
+  /** Bone being edited (chosen in the outliner, or with the chips when no model is loaded). */
+  bone: string;
+  /** Show the humanoid / custom-name chips; hidden while the outliner lists the bones of a loaded model. */
+  showChips: boolean;
   target: Target;
   sineMode: boolean;
   disabled: boolean;
   onPose: (p: PoseMap) => void;
+  onBone: (bone: string) => void;
   onTarget: (t: Target) => void;
   onSineMode: (on: boolean) => void;
   onReset: () => void;
@@ -25,12 +30,23 @@ const POSITION: { key: Field; label: string }[] = [
   { key: 'pz', label: '위치 Z' },
 ];
 
-export function PoseEditor({ pose, target, sineMode, disabled, onPose, onTarget, onSineMode, onReset }: Props) {
-  const [bone, setBone] = useState<string>('head');
+export function PoseEditor({
+  pose,
+  bone,
+  showChips,
+  target,
+  sineMode,
+  disabled,
+  onPose,
+  onBone,
+  onTarget,
+  onSineMode,
+  onReset,
+}: Props) {
   const [customBones, setCustomBones] = useState<string[]>([]);
   const [newBone, setNewBone] = useState('');
   const current = pose[bone] ?? IDENTITY_BONE;
-  const locked = disabled || sineMode;
+  const locked = disabled || sineMode || !bone;
 
   const setField = (patch: Partial<Bone>) => onPose({ ...pose, [bone]: { ...current, ...patch } });
   const addBone = () => {
@@ -39,7 +55,7 @@ export function PoseEditor({ pose, target, sineMode, disabled, onPose, onTarget,
     if (!customBones.includes(name) && !(HUMANOID_BONES as readonly string[]).includes(name)) {
       setCustomBones([...customBones, name]);
     }
-    setBone(name);
+    onBone(name);
     setNewBone('');
   };
 
@@ -84,6 +100,10 @@ export function PoseEditor({ pose, target, sineMode, disabled, onPose, onTarget,
         </button>
       </div>
 
+      <h3 className="bone-title">
+        {bone || '본을 선택하세요'}
+      </h3>
+      {showChips && (
       <div className="chips" role="tablist" aria-label="본 선택">
         {[...HUMANOID_BONES, ...customBones].map((name) => (
           <button
@@ -92,7 +112,7 @@ export function PoseEditor({ pose, target, sineMode, disabled, onPose, onTarget,
             key={name}
             aria-selected={bone === name}
             className={`chip${bone === name ? ' active' : ''}${pose[name] ? ' edited' : ''}`}
-            onClick={() => setBone(name)}
+            onClick={() => onBone(name)}
           >
             {name}
           </button>
@@ -109,6 +129,7 @@ export function PoseEditor({ pose, target, sineMode, disabled, onPose, onTarget,
           </button>
         </span>
       </div>
+      )}
 
       {ROTATION.map(({ key, label }) => slider(key, label, -180, 180, 0.5, '°'))}
       {POSITION.map(({ key, label }) => slider(key, label, -16, 16, 0.25, 'px'))}

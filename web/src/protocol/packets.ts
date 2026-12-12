@@ -1,12 +1,12 @@
-// Wire protocol v2. Canonical byte spec: docs/protocol.md (mirrors mod/.../protocol/Protocol.java).
+// Wire protocol v3. Canonical byte spec: docs/protocol.md (mirrors mod/.../protocol/Protocol.java).
 // Every WebSocket binary frame carries one MessagePack array: [type, ...fields].
 import { decode, encode } from '@msgpack/msgpack';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const DEFAULT_URL = 'ws://localhost:25580';
 
-export const C2S = { HELLO: 0x01, PING: 0x02, SET_HEAD_ROT: 0x10, SET_BONES: 0x11, SET_MODEL: 0x12, RESET_POSE: 0x13 } as const;
-export const S2C = { WELCOME: 0x81, PONG: 0x82, STATUS: 0x90, ERROR: 0xff } as const;
+export const C2S = { HELLO: 0x01, PING: 0x02, SET_HEAD_ROT: 0x10, SET_BONES: 0x11, SET_MODEL: 0x12, RESET_POSE: 0x13, UPLOAD_MODEL: 0x14 } as const;
+export const S2C = { WELCOME: 0x81, PONG: 0x82, STATUS: 0x90, MODEL_STATUS: 0x91, ERROR: 0xff } as const;
 
 /** SELECTED = entity picked in game with /mcsb select (or the last spawned actor); PLAYER = the local player. */
 export const Target = { SELECTED: 0, PLAYER: 1 } as const;
@@ -20,6 +20,12 @@ export interface Bone {
 }
 export const IDENTITY_BONE: Bone = { rx: 0, ry: 0, rz: 0, px: 0, py: 0, pz: 0, sx: 1, sy: 1, sz: 1 };
 export const BONE_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Id part of `bbmodel:<id>` and of UPLOAD_MODEL. */
+export const BBMODEL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** Largest .bbmodel the mod accepts in one UPLOAD_MODEL. */
+export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+/** A SET_BONES packet may hold at most this many bones. */
+export const MAX_BONES_PER_PACKET = 64;
 export const MODEL_ID = /^(player|player:[A-Za-z0-9_]{1,16}|bbmodel:[A-Za-z0-9_-]{1,64})$/;
 
 export interface Welcome { type: 'welcome'; protocolVersion: number; modVersion: string; side: string }
@@ -32,8 +38,10 @@ export interface Status {
   targetFound: boolean;
   targetDesc: string;
 }
+/** Result of an UPLOAD_MODEL; `message` carries the parse error when `ok` is false. */
+export interface ModelStatus { type: 'modelStatus'; modelId: string; ok: boolean; message: string }
 export interface BridgeError { type: 'error'; code: number; message: string }
-export type S2CPacket = Welcome | Pong | Status | BridgeError;
+export type S2CPacket = Welcome | Pong | Status | ModelStatus | BridgeError;
 
 /** Frames handed to WebSocket.send() must be backed by a plain ArrayBuffer. */
 export type Frame = Uint8Array<ArrayBuffer>;
@@ -53,6 +61,16 @@ export function encodeSetModel(target: Target, modelId: string): Frame {
 
 export function encodeResetPose(target: Target): Frame {
   return new Uint8Array(encode([C2S.RESET_POSE, target]));
+}
+
+/**
+ * One-off upload of a whole .bbmodel file: `[0x14, modelId, bin]`. The generic encoder is fine here:
+ * it writes the Uint8Array as bin8/16/32, which is what the mod expects.
+ */
+export function encodeUploadModel(modelId: string, data: Uint8Array): Frame {
+  if (!BBMODEL_ID.test(modelId)) throw new RangeError(`invalid model id: ${modelId}`);
+  if (data.length > MAX_UPLOAD_BYTES) throw new RangeError(`model too large: ${data.length} bytes`);
+  return new Uint8Array(encode([C2S.UPLOAD_MODEL, modelId, data]));
 }
 
 export const SET_HEAD_ROT_SIZE = 23;
@@ -172,6 +190,9 @@ export function decodeS2C(data: ArrayBuffer | Uint8Array): S2CPacket {
         targetFound: Boolean(arr[4]),
         targetDesc: arr.length > 5 ? String(arr[5]) : '',
       };
+    case S2C.MODEL_STATUS:
+      need(4);
+      return { type: 'modelStatus', modelId: String(arr[1]), ok: Boolean(arr[2]), message: String(arr[3]) };
     case S2C.ERROR:
       need(3);
       return { type: 'error', code: Number(arr[1]), message: String(arr[2]) };

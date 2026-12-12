@@ -5,6 +5,9 @@ import {
   encodeResetPose,
   encodeSetBones,
   encodeSetModel,
+  encodeUploadModel,
+  MAX_BONES_PER_PACKET,
+  type ModelStatus,
   type Bone,
   type BridgeError,
   type Frame,
@@ -20,6 +23,8 @@ export interface BridgeSnapshot {
   welcome: Welcome | null;
   status: Status | null;
   lastError: BridgeError | null;
+  /** Result of the latest UPLOAD_MODEL. */
+  modelStatus: ModelStatus | null;
   rttMs: number | null;
   /** SET_BONES packets actually sent during the last second. */
   txHz: number;
@@ -46,6 +51,7 @@ export class BridgeClient {
     welcome: null,
     status: null,
     lastError: null,
+    modelStatus: null,
     rttMs: null,
     txHz: 0,
     lastSentSeq: 0,
@@ -103,9 +109,12 @@ export class BridgeClient {
       this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
       return false;
     }
-    this.seq = this.seq >= 0xffffffff ? 1 : this.seq + 1;
-    ws.send(encodeSetBones(this.seq, target, bones));
-    this.txCount++;
+    // The mod rejects packets with more than 64 bones; large rigs are split (each part is a partial update).
+    for (let i = 0; i < bones.length || i === 0; i += MAX_BONES_PER_PACKET) {
+      this.seq = this.seq >= 0xffffffff ? 1 : this.seq + 1;
+      ws.send(encodeSetBones(this.seq, target, bones.slice(i, i + MAX_BONES_PER_PACKET)));
+      this.txCount++;
+    }
     // lastSentSeq is read by the stats panel; updating it at 60 Hz would re-render needlessly,
     // so it is published together with the 10 Hz STATUS packets instead.
     return true;
@@ -118,6 +127,15 @@ export class BridgeClient {
 
   sendReset(target: Target): boolean {
     return this.sendCommand(encodeResetPose(target));
+  }
+
+  /**
+   * Registers a .bbmodel in the mod's ClientModelRegistry (answered by a MODEL_STATUS). Apply it afterwards with
+   * sendModel(target, `bbmodel:${modelId}`); the mod handles both in order.
+   */
+  sendUploadModel(modelId: string, data: Uint8Array): boolean {
+    this.update({ modelStatus: null });
+    return this.sendCommand(encodeUploadModel(modelId, data));
   }
 
   private sendCommand(frame: Frame): boolean {
@@ -163,6 +181,9 @@ export class BridgeClient {
           break;
         case 'status':
           this.update({ status: packet, lastSentSeq: this.seq });
+          break;
+        case 'modelStatus':
+          this.update({ modelStatus: packet });
           break;
         case 'error':
           console.warn('[bridge] mod reported error', packet);
