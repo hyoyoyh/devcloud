@@ -3,6 +3,7 @@
 
 ## 1. 현재까지 완료된 구현 내역
 - 프로젝트 초기 설정, DevCloud 환경, CLAUDE.md 워크플로우, Claude Code 세션 훅(자동 pull/push) 구성 완료
+- 프로젝트 정의(MC-Studio Bridge) 및 핵심 아키텍처 규칙을 `CLAUDE.md`에 명시
 - **Phase 1: 브릿지 통신 코어 MVP** (브랜치 `feature/phase1-bridge-core`)
   - 모노레포: `/mod` (NeoForge 21.1.268, MC 1.21.1, Java 21, ModDevGradle 2.0.150, Gradle 9.2.1), `/web` (React 19 + TS + Vite)
   - Netty WebSocket(127.0.0.1:25580, daemon 스레드, 비동기 bind), MessagePack 코덱, Origin 검사, 프로토콜 버전 검사
@@ -36,12 +37,16 @@
 2. 간단한 Blockbench 모델(`.minecraft/mcstudio/models/test.bbmodel`)로 `bbmodel:test`의 UV 방향, 회전 부호, 그룹 본 포즈를 확인하고 필요하면 `BbModelRenderer`의 면 꼭짓점 표를 수정
 3. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar 로드 확인
 4. 검증이 끝나면 `feature/phase1-bridge-core` → `main` PR
-5. Phase 2 후보: 웹 타임라인/키프레임 편집과 재생, 레지스트리 스냅샷 저장/불러오기(선택), 엔티티 목록 S2C(웹에서 대상 선택)
+5. `/web`에 Blockbench `.bbmodel` 로더 + Three.js 뷰어 구현 (CLAUDE.md 스택. 아직 미착수, 현재 웹에는 Three.js 없음)
+6. Phase 2 후보: 웹 타임라인/키프레임 편집과 재생, 레지스트리 스냅샷 저장/불러오기(선택), 엔티티 목록 S2C(웹에서 대상 선택)
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것
 - 기존에 정의된 프로젝트 디렉토리 구조와 네이밍 컨벤션을 철저히 유지할 것
 - 기능 추가 시 충돌 여부를 먼저 확인할 것
+- Java(`/mod`)에는 무거운 수학(IK, 베지어 보간)·UI 구현 금지. Netty WS 서버, PoseStack 렌더링, 오프스크린 FBO 캡처만 담당 (상세: `CLAUDE.md`)
+  - 현재 Java의 `PoseState` 보간은 업데이트 사이의 선형 blend(최대 50ms)뿐이며, 키프레임/베지어 보간은 웹에서 해야 함
+- 고빈도 포즈 동기화는 JSON 금지, MessagePack 바이너리 사용 / Phase 1-2 커스텀 모델은 `.bbmodel`만 지원 (`player` 스킨 모델은 사용자 요청으로 추가)
 - **싱글플레이(클라이언트) 전용.** 서버↔클라이언트 포즈 패킷, 서버 틱 로직, NBT 포즈 저장을 추가하지 말 것. 포즈의 원본은 `ClientPoseRegistry`(UUID 키)와 웹 타임라인
 - 공통(both-side) 코드는 엔티티 타입 등록만. 나머지 게임 코드는 `Dist.CLIENT` 전용 클래스에 둘 것
 - `net`/`protocol`/`pose`/`state` 패키지와 `ClientPoseRegistry`는 MC에 의존하지 않게 유지 (JUnit과 standalone 브릿지에서 사용)
