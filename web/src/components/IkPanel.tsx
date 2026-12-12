@@ -1,9 +1,14 @@
+/** Chain length range: number of parent bones above the effector that join the IK chain. */
+export const IK_CHAIN_MIN = 2;
+export const IK_CHAIN_MAX = 5;
+
 interface Props {
   enabled: boolean;
   /** IK needs a loaded model: the chain follows the bbmodel bone hierarchy. */
   hasModel: boolean;
-  /** Bones above the effector that may rotate (1..max). */
+  /** Parent bones above the effector that join the chain (IK_CHAIN_MIN..IK_CHAIN_MAX). */
   rotated: number;
+  /** Parents the selected bone really has; a shorter hierarchy shortens the chain. */
   maxRotated: number;
   /** Resolved chain [root-most rotated bone, …, effector]; shorter than 2 means the selected bone has no parent. */
   chain: string[];
@@ -23,16 +28,20 @@ export function IkPanel({ enabled, hasModel, rotated, maxRotated, chain, onEnabl
           IK 모드
         </label>
         <label>
-          회전할 상위 본 수{' '}
+          체인 길이 (상위 부모 본){' '}
           <input
             className="num"
             type="number"
             data-testid="ik-count"
-            min={1}
-            max={Math.max(1, maxRotated)}
+            aria-label="체인 길이"
+            min={IK_CHAIN_MIN}
+            max={IK_CHAIN_MAX}
             value={rotated}
             disabled={!enabled}
-            onChange={(e) => onRotated(Math.max(1, Math.min(Math.max(1, maxRotated), Math.floor(Number(e.target.value)) || 1)))}
+            onChange={(e) => {
+              const n = Math.floor(Number(e.target.value));
+              if (Number.isFinite(n)) onRotated(Math.max(IK_CHAIN_MIN, Math.min(IK_CHAIN_MAX, n)));
+            }}
           />
         </label>
       </div>
@@ -41,7 +50,15 @@ export function IkPanel({ enabled, hasModel, rotated, maxRotated, chain, onEnabl
       ) : enabled ? (
         valid ? (
           <p className="muted small" data-testid="ik-chain">
-            {chain.slice(0, -1).join(' → ')} → <strong>{chain[chain.length - 1]}</strong> (타겟). 뷰포트의 이동 기즈모를 드래그하세요.
+            {chain.slice(0, -1).join(' → ')} → <strong>{chain[chain.length - 1]}</strong> (타겟). 뷰포트의 이동 기즈모를
+            드래그하세요.
+            {maxRotated < rotated && <span> 이 본 위에는 부모가 {maxRotated}개뿐이라 체인이 짧아졌습니다.</span>}
+            {chain.length >= 3 && (
+              <span data-testid="ik-pole-hint">
+                {' '}
+                <span className="pole-dot">●</span> 주황 구체(폴 타겟)를 끌면 팔꿈치/무릎이 그쪽으로 굽습니다.
+              </span>
+            )}
           </p>
         ) : (
           <p className="muted small">상위 본이 있는 본(손목/발목)을 선택하세요. 선택한 본이 타겟이 됩니다.</p>

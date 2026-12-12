@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { boneNames } from './bbmodel/parser';
 import { loadBbModelFile, type LoadedFile } from './bbmodel/loadFile';
 import { ConnectionStatus } from './components/ConnectionStatus';
-import { IkPanel } from './components/IkPanel';
+import { IK_CHAIN_MAX, IK_CHAIN_MIN, IkPanel } from './components/IkPanel';
 import { ModelLoader } from './components/ModelLoader';
 import { ModelPanel } from './components/ModelPanel';
 import { Outliner } from './components/Outliner';
@@ -111,7 +111,7 @@ export default function App() {
 
   // IK: the selected bone is the effector; `ikRotated` bones above it rotate.
   const [ikOn, setIkOn] = useState(false);
-  const [ikRotated, setIkRotated] = useState(2);
+  const [ikRotated, setIkRotated] = useState(IK_CHAIN_MIN);
   const root = file?.model.root;
   const ikNames = useMemo(() => (root && ikOn ? buildIkChain(root, bone, ikRotated) : []), [root, ikOn, bone, ikRotated]);
   const ikActive = ikNames.length >= 2 && connected && !generating;
@@ -263,7 +263,7 @@ export default function App() {
             maxRotated={root && bone ? maxRotated(root, bone) : 0}
             chain={ikNames}
             onEnabled={setIkOn}
-            onRotated={setIkRotated}
+            onRotated={(n) => setIkRotated(Math.max(IK_CHAIN_MIN, Math.min(IK_CHAIN_MAX, n)))}
           />
         </div>
       </div>

@@ -152,3 +152,4 @@ main { max-width: 1480px; }
 
 /* Phase 3B: IK */
 .studio-right { display: flex; flex-direction: column; gap: 16px; }
+.pole-dot { color: #ff9f1a; }

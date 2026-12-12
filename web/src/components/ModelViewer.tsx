@@ -100,27 +100,82 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
     ikGizmo.setSize(0.8);
     const ikHelper = ikGizmo.getHelper();
     scene.add(ikHelper);
+    // Pole target: a small sphere that hints which way the middle joints (elbow / knee) bend. It stays where the user
+    // puts it (world space), with its own translate gizmo and a line to the middle joint.
+    const POLE_COLOR = 0xff9f1a;
+    const poleMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 16, 12),
+      new THREE.MeshBasicMaterial({ color: POLE_COLOR, depthTest: false }),
+    );
+    poleMesh.renderOrder = 998;
+    poleMesh.visible = false;
+    scene.add(poleMesh);
+    const poleLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: POLE_COLOR, depthTest: false, transparent: true, opacity: 0.7 }),
+    );
+    poleLine.renderOrder = 997;
+    poleLine.visible = false;
+    poleLine.frustumCulled = false;
+    scene.add(poleLine);
+    const poleGizmo = new TransformControls(camera, renderer.domElement);
+    poleGizmo.setMode('translate');
+    poleGizmo.setSpace('world');
+    poleGizmo.setSize(0.5);
+    const poleHelper = poleGizmo.getHelper();
+    scene.add(poleHelper);
+
     let ikDragging = false;
+    let poleDragging = false;
     let chainNodes: BoneNode[] = [];
+    const hasPole = () => chainNodes.length >= 3; // a pole needs at least one middle joint
+    const middleNode = () => chainNodes[Math.floor(chainNodes.length / 2)];
     const ikQuaternions = new Map<THREE.Object3D, THREE.Quaternion>(); // solved this drag, re-applied after applyPose
+    const syncOrbit = () => {
+      controls.enabled = !dragging && !ikDragging && !poleDragging;
+    };
     gizmo.addEventListener('dragging-changed', (e) => {
       dragging = Boolean((e as unknown as { value: boolean }).value);
-      controls.enabled = !dragging && !ikDragging;
+      syncOrbit();
     });
-    ikGizmo.addEventListener('dragging-changed', (e) => {
-      ikDragging = Boolean((e as unknown as { value: boolean }).value);
-      if (!ikDragging) ikQuaternions.clear();
-      controls.enabled = !dragging && !ikDragging;
-    });
-    ikGizmo.addEventListener('objectChange', () => {
-      const result = solveChain(chainNodes, ikTarget.position, (name) => {
-        const cur = pose.current?.[name] ?? IDENTITY_BONE;
-        return [cur.rx, cur.ry, cur.rz];
-      });
+    const solve = () => {
+      const result = solveChain(
+        chainNodes,
+        ikTarget.position,
+        (name) => {
+          const cur = pose.current?.[name] ?? IDENTITY_BONE;
+          return [cur.rx, cur.ry, cur.rz];
+        },
+        hasPole() ? poleMesh.position : undefined,
+      );
       if (!result) return;
       for (const node of chainNodes) if (result.rotations[node.name]) ikQuaternions.set(node.object, node.object.quaternion.clone());
       callbacks.current.onIkSolve(result.rotations);
+    };
+    ikGizmo.addEventListener('dragging-changed', (e) => {
+      ikDragging = Boolean((e as unknown as { value: boolean }).value);
+      if (!ikDragging && !poleDragging) ikQuaternions.clear();
+      syncOrbit();
     });
+    poleGizmo.addEventListener('dragging-changed', (e) => {
+      poleDragging = Boolean((e as unknown as { value: boolean }).value);
+      if (!ikDragging && !poleDragging) ikQuaternions.clear();
+      syncOrbit();
+    });
+    ikGizmo.addEventListener('objectChange', solve);
+    poleGizmo.addEventListener('objectChange', solve); // dragging the pole re-solves with the same target
+
+    /** Default pole: out from the middle joint in the direction it is bent now (or towards the front, -Z, when straight). */
+    const placePole = () => {
+      const pts = chainNodes.map((n) => n.object.getWorldPosition(new THREE.Vector3()));
+      const mid = pts[Math.floor(pts.length / 2)];
+      const axis = pts[pts.length - 1].clone().sub(pts[0]).normalize();
+      const away = (v: THREE.Vector3) => v.sub(axis.clone().multiplyScalar(v.dot(axis)));
+      let dir = away(mid.clone().sub(pts[0]));
+      if (dir.length() < 0.01) dir = away(new THREE.Vector3(0, 0, -1));
+      if (dir.length() < 0.01) dir = away(new THREE.Vector3(1, 0, 0));
+      poleMesh.position.copy(mid).addScaledVector(dir.normalize(), 0.4);
+    };
 
     let skeleton: Skeleton | null = null;
     let materials: THREE.Material[] = [];
@@ -148,7 +203,7 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
     const raycaster = new THREE.Raycaster();
     let press: { x: number; y: number; onGizmo: boolean } | null = null;
     const onPointerDown = (e: PointerEvent) => {
-      press = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: gizmo.dragging || ikGizmo.dragging } : null;
+      press = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: gizmo.dragging || ikGizmo.dragging || poleGizmo.dragging } : null;
     };
     const onPointerUp = (e: PointerEvent) => {
       const p = press;
@@ -180,6 +235,8 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
       marker.removeFromParent();
       gizmo.detach();
       ikGizmo.detach();
+      poleGizmo.detach();
+      poleMesh.visible = poleLine.visible = false;
       chainNodes = [];
       if (skeleton) {
         scene.remove(skeleton.object);
@@ -216,6 +273,14 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
         } else {
           ikGizmo.detach();
         }
+        if (hasPole()) {
+          placePole();
+          poleMesh.visible = poleLine.visible = true;
+          poleGizmo.attach(poleMesh);
+        } else {
+          poleGizmo.detach();
+          poleMesh.visible = poleLine.visible = false;
+        }
         attachMarker(); // the rotation gizmo and the IK gizmo are mutually exclusive
       },
     };
@@ -238,6 +303,19 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
           const r = renderer.domElement.getBoundingClientRect();
           return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
         },
+        poleAxis: () => poleGizmo.axis,
+        poleScreen(): { x: number; y: number } | null {
+          if (!hasPole()) return null;
+          const v = poleMesh.position.clone().project(camera);
+          const r = renderer.domElement.getBoundingClientRect();
+          return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+        },
+        /** World positions: chain pivots (root … effector), the pole, and the IK target. */
+        chainInfo: () => ({
+          pivots: chainNodes.map((n) => n.object.getWorldPosition(new THREE.Vector3()).toArray()),
+          pole: hasPole() ? poleMesh.position.toArray() : null,
+          target: ikTarget.position.toArray(),
+        }),
         ikError: () =>
           chainNodes.length >= 2 ? chainNodes.at(-1)!.object.getWorldPosition(new THREE.Vector3()).distanceTo(ikTarget.position) : null,
         tipWorld: () => chainNodes.at(-1)?.object.getWorldPosition(new THREE.Vector3()).toArray(),
@@ -260,10 +338,17 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
       frame = requestAnimationFrame(tick);
       skeleton?.applyPose(pose.current ?? {});
       if (dragging && gizmo.object) gizmo.object.quaternion.copy(dragQuaternion);
-      if (ikDragging) for (const [object, q] of ikQuaternions) object.quaternion.copy(q);
+      if (ikDragging || poleDragging) for (const [object, q] of ikQuaternions) object.quaternion.copy(q);
       else if (chainNodes.length >= 2) {
         skeleton?.object.updateMatrixWorld(true);
         chainNodes[chainNodes.length - 1].object.getWorldPosition(ikTarget.position); // the target rides on the wrist
+      }
+      if (hasPole()) {
+        const positions = poleLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+        positions.setXYZ(1, poleMesh.position.x, poleMesh.position.y, poleMesh.position.z);
+        const m = middleNode().object.getWorldPosition(new THREE.Vector3());
+        positions.setXYZ(0, m.x, m.y, m.z);
+        positions.needsUpdate = true;
       }
       controls.update();
       renderer.render(scene, camera);
@@ -276,9 +361,14 @@ export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, ikChain, 
       clearModel();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      scene.remove(gizmoHelper, ikHelper, ikTarget);
+      scene.remove(gizmoHelper, ikHelper, ikTarget, poleHelper, poleMesh, poleLine);
+      poleMesh.geometry.dispose();
+      (poleMesh.material as THREE.Material).dispose();
+      poleLine.geometry.dispose();
+      (poleLine.material as THREE.Material).dispose();
       gizmo.dispose();
       ikGizmo.dispose();
+      poleGizmo.dispose();
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();

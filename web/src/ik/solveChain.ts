@@ -18,6 +18,7 @@ const MIN_BONE = 1e-9;
  * @param chain  [root-most rotated bone, …, effector bone]; the effector's pivot is moved to `target`
  * @param target world position
  * @param current current pose rotation of a bone (degrees), to keep Euler angles continuous
+ * @param pole   optional bend hint (world position): the middle joints bend towards it, see fabrik's `pole`
  *
  * Leaves the chain's objects posed with the solved rotations (so callers can keep showing them).
  */
@@ -25,12 +26,13 @@ export function solveChain(
   chain: readonly BoneNode[],
   target: THREE.Vector3,
   current: (bone: string) => readonly [number, number, number],
+  pole?: THREE.Vector3,
 ): SolveResult | null {
   if (chain.length < 2) return null;
   chain[0].object.updateWorldMatrix(true, true);
   const pivots = chain.map((n) => n.object.getWorldPosition(new THREE.Vector3()));
   const joints = pivots.map((p) => p.toArray() as V3);
-  const result = fabrik(joints, target.toArray() as V3);
+  const result = fabrik(joints, target.toArray() as V3, { pole: pole?.toArray() as V3 | undefined });
   const solved = result.joints.map((j) => new THREE.Vector3(...j));
 
   const rotations: SolveResult['rotations'] = {};
