@@ -10,6 +10,8 @@ interface Props {
   showChips: boolean;
   target: Target;
   sineMode: boolean;
+  /** Timeline playback drives the pose: manual editing is locked. */
+  playing: boolean;
   disabled: boolean;
   onPose: (p: PoseMap) => void;
   onBone: (bone: string) => void;
@@ -36,6 +38,7 @@ export function PoseEditor({
   showChips,
   target,
   sineMode,
+  playing,
   disabled,
   onPose,
   onBone,
@@ -46,7 +49,7 @@ export function PoseEditor({
   const [customBones, setCustomBones] = useState<string[]>([]);
   const [newBone, setNewBone] = useState('');
   const current = pose[bone] ?? IDENTITY_BONE;
-  const locked = disabled || sineMode || !bone;
+  const locked = disabled || sineMode || playing || !bone;
 
   const setField = (patch: Partial<Bone>) => onPose({ ...pose, [bone]: { ...current, ...patch } });
   const addBone = () => {

@@ -32,6 +32,15 @@
   - 웹: Three.js 뷰포트(OrbitControls, 격자, 선택 본 pivot 마커), `.bbmodel` 드래그 앤 드롭/파일 선택, 본 트리 Outliner, X/Y/Z 회전·위치·스케일 슬라이더, 업로드 결과 표시, 재연결 시 모델 자동 재전송, 게임에서 못 쓰는 본 이름은 비활성. Three.js는 lazy 로드
   - 검증: mod 테스트 44개, web 테스트 20개, `tsc`/`vite build` 통과. Playwright(headless Chromium + standalone 브릿지)로 드롭 → 트리 → 업로드 등록 → SET_MODEL → 슬라이더 포즈 수신, 잘못된 파일 오류 표시, 뷰포트 렌더(스크린샷) 확인
 
+- **Phase 3 (A): 웹 타임라인 + 3D 회전 기즈모** (같은 브랜치, 프로토콜 변경 없음, **웹 전용 변경**)
+  - 전체 계획: (A) 타임라인+기즈모 → (B) FABRIK IK → (C) 인게임 F8 모션 녹화. 이번에 (A) 완료
+  - `web/src/timeline/model.ts`(순수 로직): 트랙/키프레임(프레임 정수, 키마다 `linear`|`bezier` + CSS cubic-bezier 핸들 4개, 오버슈트 허용), `sampleTimeline`(소수 프레임 샘플링, 범위 밖은 첫/끝 키 유지), setKey/deleteKey/moveKey/setInterpolation/setLength/setFps, `advanceFrame`(실시간 기준 재생 시계, 반복/종료)
+  - `usePoseLoop`를 제너레이터 방식으로 일반화(사인파 테스트와 타임라인 재생이 같은 60Hz 송신 경로). `useTimelinePlayer`: 재생은 경과 시간으로 샘플링하므로 30fps 타임라인도 60Hz로 매 패킷 다른 값 전송. 일시정지/스크러빙은 정수 프레임에 스냅
+  - **`UPDATE_POSE_BATCH`는 별도 패킷이 아니라 `SET_BONES`(0x11)**: 키가 있는 모든 본을 한 번에 담아 보냄(`docs/protocol.md`에 명시)
+  - UI(`Timeline.tsx`, `BezierEditor.tsx`): 재생/일시정지, 처음/끝, 반복, 프레임/길이/FPS 입력, 눈금자 드래그 스크러빙, 본별 트랙, 키 추가/삭제/드래그 이동(다른 키 위로는 이동 불가), 선택 키의 선형/베지어 전환 + 곡선 편집(핸들 드래그, 프리셋 4종), 자동 키(기본 ON), 단축키(Space 재생, ←/→ 1프레임, Delete 키 삭제)
+  - 3D 기즈모(`ModelViewer.tsx`): 본 메쉬 클릭으로 선택, `TransformControls`(회전, local)로 직접 조작 → `timeline/boneRotation.ts`가 본 쿼터니언을 포즈 오일러(ZYX)로 변환(현재 값에 가장 가까운 표현 선택, ±180° 연속 보정) → 슬라이더/자동 키/인게임 즉시 반영. 재생·사인파 중에는 기즈모 비활성
+  - 검증: web 테스트 33개(+13: 보간/베지어/편집/시계/기즈모 변환), `tsc`/`vite build` 통과. Playwright(headless Chromium + standalone 브릿지) E2E: 자동 키, 스크러빙 값(프레임 15 → rx 50), 눈금자 드래그, 베지어 곡선 변경, **재생 58Hz·단조 증가·패킷마다 다른 값**, 뷰포트 클릭 선택, 기즈모 링 드래그 → 슬라이더/키/와이어 반영, 드래그 후 카메라 복구 확인. E2E 훅 `window.__mcsbViewer`는 `import.meta.env.DEV`에서만 존재(프로덕션 번들에 없음 확인)
+
 ## 2. 아직 해결되지 않은 이슈 및 버그
 - **게임 안 렌더링은 미검증**: 이 DevCloud 환경에는 GUI가 없어 `runClient`를 실행할 수 없음. 아래 항목은 컴파일만 확인한 상태
   - `RenderPlayerEvent`/`RenderLivingEvent` 취소 후 재렌더링, 스킨/슬림 모델 전환, 레이어(갑옷/아이템) 추종
@@ -39,18 +48,24 @@
   - 업로드 경로(`UPLOAD_MODEL` → 레지스트리 → `DynamicTexture`)의 게임 내 동작도 미검증(레지스트리·파서·프로토콜은 JUnit과 standalone E2E로 확인)
   - `box_uv` 보완 계산(`uv` 없는 면)은 Blockbench 박스 전개를 기억에 의존해 구현함. 실제 `box_uv` 파일로 확인 필요
   - 웹 뷰어는 Lambert 조명이라 게임 안 명암(라이트맵, 면별 음영)과 다름. 텍스처 알파는 0.5 컷아웃
+- **Phase 3(A) 한계**
+  - 인게임에서 타임라인 재생/기즈모 조작이 실제로 보이는지는 위와 같이 게임 안 미검증(웹→standalone 브릿지까지만 확인)
+  - 회전 보간은 오일러 각도 성분별 보간(웹 슬라이더/프로토콜과 같은 표현). 180° 이상 도는 큰 회전은 쿼터니언 slerp와 경로가 다름
+  - 기즈모는 `.bbmodel`을 불러왔을 때만 동작(`player` 휴머노이드 모델은 웹 뷰포트에 메쉬가 없어 슬라이더/칩으로만 조작)
+  - 타임라인은 메모리에만 있음(새로고침 시 사라짐). 저장/불러오기, 실행 취소, 다중 키 선택, 줌/스크롤은 미구현
+  - 자동 키가 기본 ON이라 모델 없이 슬라이더만 움직여도 키가 생김(체크 해제로 끌 수 있음)
 - jarJar로 내장한 netty-codec-http/msgpack이 배포 jar(일반 NeoForge 설치본)에서 로드되는지 미확인
 - 게임을 재시작하면 레지스트리와 선택 대상이 초기화됨(설계상 의도). 재시작 후 `/mcsb select`가 필요하고, 웹이 다시 연결되면 포즈를 재전송함
 - 대체 렌더링에서 망토/엘리트라 레이어는 빠짐. bbmodel 모델은 이름표를 그리지 않음
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. 사용자 PC에서 `cd mod && ./gradlew runClient`, `cd web && npm run dev` → `/mcsb actor spawn` → 웹에서 `.bbmodel` 드롭 → 인게임 모델 표시, 본 슬라이더로 관절이 3D 뷰포트와 같이 도는지 확인 ("내 플레이어" + F5도 확인)
-2. Blockbench에서 만든 실제 모델(텍스처 있음, `box_uv` 모델 포함)로 웹 뷰어와 인게임을 비교: UV 방향(up/down 면), 회전 부호, pivot. 어긋나면 `BbMesh.java`/`mesh.ts`와 `docs/bbmodel.md`, 골든 값을 함께 수정
-3. 게임을 재시작한 뒤 웹이 재연결할 때 모델이 자동 재업로드되는지, 같은 id로 다시 드롭하면 텍스처가 교체되는지 확인
+1. **(B) 웹 FABRIK IK 엔진** (Phase 3 두 번째 단계, 웹 전용): `web/src/ik/fabrik.ts` 순수 함수(관절 위치 체인 + 타겟 → 수렴한 위치, 반복 횟수/허용 오차, 본 길이 유지, 도달 불가 시 쭉 뻗기) → 위치를 본 회전(오일러)으로 변환하는 어댑터 → 손목/발목 타겟 `TransformControls`(translate) 기즈모 → 상위 관절 회전을 기존 `commitBone` 경로(자동 키 + 60Hz 송신)로 반영. 체인 정의: bbmodel 본 계층(`arm→hand` 등)에서 사용자가 루트/말단 선택, 휴머노이드 프리셋은 후순위. 골든 테스트(길이 보존, 도달 가능 시 오차 < ε, 도달 불가 시 직선)
+2. **(C) 인게임 F8 모션 녹화**: 모드는 키 입력(`Dist.CLIENT`)과 캡처만, 수학 금지. 프로토콜 변경 필요(S2C 녹화 토글/프레임 패킷 → `Protocol.VERSION` 4, `docs/protocol.md`와 Java/TS 골든 벡터 갱신) → 웹이 받아 타임라인 트랙으로 변환
+3. 사용자 PC에서 `cd mod && ./gradlew runClient`, `cd web && npm run dev` → `/mcsb actor spawn` → `.bbmodel` 드롭 → **타임라인 재생과 기즈모 회전이 인게임 모델에 반영되는지** 확인 (+ Phase 2 확인 항목: UV 방향, 회전 부호, 재연결 시 재업로드)
 4. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar 로드 확인
 5. 검증이 끝나면 `feature/phase1-bridge-core` → `main` PR
-6. 다음 후보: 웹 타임라인/키프레임 편집과 재생(보간은 웹에서), 레지스트리 스냅샷 저장/불러오기, 엔티티 목록 S2C(웹에서 대상 선택), 업로드 모델 삭제 패킷
+6. 후보: 타임라인 저장/불러오기(JSON), 실행 취소, 다중 키 선택, 레지스트리 스냅샷, 엔티티 목록 S2C, 업로드 모델 삭제 패킷
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것

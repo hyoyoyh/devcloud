@@ -1,30 +1,43 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { buildSkeleton, disposeMaterials, loadMaterials, type Skeleton } from '../bbmodel/skeleton';
 import type { BbModel } from '../bbmodel/types';
 import type { PoseMap } from '../hooks/usePoseLoop';
+import { BONE_NAME, IDENTITY_BONE } from '../protocol/packets';
+import { poseEulerFromQuaternion } from '../timeline/boneRotation';
 
 interface Props {
   model: BbModel | null;
   /** Latest pose, read every animation frame so slider moves show up without waiting for React. */
   pose: RefObject<PoseMap>;
   selectedBone: string | null;
+  /** Rotation gizmo on the selected bone; off while a generator (playback, sine test) drives the pose. */
+  gizmoEnabled: boolean;
+  /** A bone was clicked in the viewport. */
+  onPick: (bone: string) => void;
+  /** The gizmo rotated a bone: new pose rotation in degrees. Called on every pointer move of the drag. */
+  onRotate: (bone: string, rx: number, ry: number, rz: number) => void;
 }
 
 interface Api {
   setModel(model: BbModel | null): void;
   setSelected(bone: string | null): void;
+  setGizmoEnabled(on: boolean): void;
 }
 
 /**
  * Three.js viewport. Scene units are blocks, Y up; the model's front (north, -Z) faces the default camera.
  * The pose is applied with the same matrices as the mod's renderer (see bbmodel/skeleton.ts).
  */
-export function ModelViewer({ model, pose, selectedBone }: Props) {
+export function ModelViewer({ model, pose, selectedBone, gizmoEnabled, onPick, onRotate }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // Read by the long-lived Three.js listeners below; keeps the scene from being rebuilt when handlers change.
+  const callbacks = useRef({ onPick, onRotate });
+  callbacks.current = { onPick, onRotate };
 
   useEffect(() => {
     const el = host.current;
@@ -61,17 +74,77 @@ export function ModelViewer({ model, pose, selectedBone }: Props) {
     (marker.material as THREE.LineBasicMaterial).depthTest = false;
     marker.renderOrder = 999;
 
+    // Rotation gizmo. Dragging it rotates the bone's Three.js object; objectChange converts that back to pose angles.
+    const gizmo = new TransformControls(camera, renderer.domElement);
+    gizmo.setMode('rotate');
+    gizmo.setSpace('local');
+    gizmo.setSize(0.9);
+    const gizmoHelper = gizmo.getHelper();
+    scene.add(gizmoHelper);
+    let dragging = false;
+    const dragQuaternion = new THREE.Quaternion(); // pose is applied from React state, which lags a pointer move
+    gizmo.addEventListener('dragging-changed', (e) => {
+      dragging = Boolean((e as unknown as { value: boolean }).value);
+      controls.enabled = !dragging;
+    });
+
     let skeleton: Skeleton | null = null;
     let materials: THREE.Material[] = [];
     let selected: string | null = null;
+    let gizmoOn = true;
 
+    const selectedNode = () => skeleton?.bones.find((b) => b.name === selected);
     const attachMarker = () => {
       marker.removeFromParent();
-      const node = skeleton?.bones.find((b) => b.name === selected);
+      const node = selectedNode();
       node?.object.add(marker);
+      if (node && gizmoOn && BONE_NAME.test(node.name)) gizmo.attach(node.object);
+      else gizmo.detach();
     };
+    gizmo.addEventListener('objectChange', () => {
+      const node = skeleton?.bones.find((b) => b.object === gizmo.object);
+      if (!node) return;
+      dragQuaternion.copy(node.object.quaternion);
+      const cur = pose.current?.[node.name] ?? IDENTITY_BONE;
+      const [rx, ry, rz] = poseEulerFromQuaternion(node.restQuaternion, node.object.quaternion, [cur.rx, cur.ry, cur.rz]);
+      callbacks.current.onRotate(node.name, rx, ry, rz);
+    });
+
+    // Click (not drag) on a mesh selects its bone. Presses that grab the gizmo or orbit the camera are ignored.
+    const raycaster = new THREE.Raycaster();
+    let press: { x: number; y: number; onGizmo: boolean } | null = null;
+    const onPointerDown = (e: PointerEvent) => {
+      press = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: gizmo.dragging } : null;
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      const p = press;
+      press = null;
+      if (!p || p.onGizmo || !skeleton || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      raycaster.setFromCamera(
+        new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1),
+        camera,
+      );
+      const byObject = new Map(skeleton.bones.map((b) => [b.object as THREE.Object3D, b.name]));
+      for (const hit of raycaster.intersectObject(skeleton.object, true)) {
+        const mat = (hit.object as THREE.Mesh).material;
+        const m = Array.isArray(mat) ? mat[hit.face?.materialIndex ?? 0] : mat;
+        if (m && !m.visible) continue; // faces whose texture failed to load are not drawn
+        for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
+          const name = byObject.get(o);
+          if (name !== undefined) {
+            if (BONE_NAME.test(name)) callbacks.current.onPick(name);
+            return;
+          }
+        }
+        return; // cube outside every named bone
+      }
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
     const clearModel = () => {
       marker.removeFromParent();
+      gizmo.detach();
       if (skeleton) {
         scene.remove(skeleton.object);
         skeleton.dispose();
@@ -93,7 +166,26 @@ export function ModelViewer({ model, pose, selectedBone }: Props) {
         selected = bone;
         attachMarker();
       },
+      setGizmoEnabled(on) {
+        gizmoOn = on;
+        attachMarker();
+      },
     };
+
+    // Dev-only hook for the Playwright E2E (stripped from production builds): where the selected pivot is on screen,
+    // and which gizmo axis the pointer hovers, so a test can find and drag a ring without knowing its pixels.
+    if (import.meta.env.DEV) {
+      (window as unknown as { __mcsbViewer?: unknown }).__mcsbViewer = {
+        pivotScreen(): { x: number; y: number } | null {
+          const node = selectedNode();
+          if (!node) return null;
+          const v = node.object.getWorldPosition(new THREE.Vector3()).project(camera);
+          const r = renderer.domElement.getBoundingClientRect();
+          return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+        },
+        gizmoAxis: () => gizmo.axis,
+      };
+    }
 
     const resize = () => {
       const { clientWidth: w, clientHeight: h } = el;
@@ -110,6 +202,7 @@ export function ModelViewer({ model, pose, selectedBone }: Props) {
     const tick = () => {
       frame = requestAnimationFrame(tick);
       skeleton?.applyPose(pose.current ?? {});
+      if (dragging && gizmo.object) gizmo.object.quaternion.copy(dragQuaternion);
       controls.update();
       renderer.render(scene, camera);
     };
@@ -119,15 +212,21 @@ export function ModelViewer({ model, pose, selectedBone }: Props) {
       cancelAnimationFrame(frame);
       observer.disconnect();
       clearModel();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      scene.remove(gizmoHelper);
+      gizmo.dispose();
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();
       api.current = null;
+      if (import.meta.env.DEV) delete (window as unknown as { __mcsbViewer?: unknown }).__mcsbViewer;
     };
   }, [pose]);
 
   useEffect(() => api.current?.setModel(model), [model]);
   useEffect(() => api.current?.setSelected(selectedBone), [selectedBone, model]);
+  useEffect(() => api.current?.setGizmoEnabled(gizmoEnabled), [gizmoEnabled, model]);
 
   return (
     <div className="viewer" ref={host} data-testid="viewer">

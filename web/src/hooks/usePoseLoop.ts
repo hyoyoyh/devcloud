@@ -22,20 +22,23 @@ export function sinePose(t: number): PoseMap {
   };
 }
 
+/** Produces the whole pose for this animation frame (sine test, timeline playback); `nowMs` is the rAF timestamp. */
+export type PoseGenerator = (nowMs: number) => PoseMap;
+
 /**
  * Sends the pose on requestAnimationFrame, capped at 60 Hz, only when it changed.
- * In sine mode the pose is generated here every frame and reported through onSinePose for display.
+ * While a generator is set the pose is produced every frame (always sent) and reported through onGenerated for display.
  */
 export function usePoseLoop(
   client: BridgeClient,
   pose: PoseMap,
   target: Target,
-  sineMode: boolean,
-  onSinePose: (p: PoseMap) => void,
+  generator: PoseGenerator | null,
+  onGenerated: (p: PoseMap) => void,
 ): void {
-  const latest = useRef({ pose, target, sineMode, onSinePose });
+  const latest = useRef({ pose, target, generator, onGenerated });
   const dirty = useRef(true);
-  latest.current = { pose, target, sineMode, onSinePose };
+  latest.current = { pose, target, generator, onGenerated };
 
   // Any change from the UI marks the pose dirty; the next frame sends it.
   useEffect(() => {
@@ -54,9 +57,9 @@ export function usePoseLoop(
       if (now < nextDue - 2) return;
       const s = latest.current;
       let current = s.pose;
-      if (s.sineMode) {
-        current = sinePose(now / 1000);
-        s.onSinePose(current);
+      if (s.generator) {
+        current = s.generator(now);
+        s.onGenerated(current);
       } else if (!dirty.current) {
         return;
       }
