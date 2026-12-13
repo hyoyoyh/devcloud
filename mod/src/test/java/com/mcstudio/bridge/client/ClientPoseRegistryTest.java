@@ -25,6 +25,18 @@ class ClientPoseRegistryTest {
     }
 
     @Test
+    void newDashboardSessionKeepsPosesButForgetsTheirSeq() {
+        ClientPoseRegistry registry = new ClientPoseRegistry();
+        UUID actor = UUID.randomUUID();
+        registry.setModel(actor, "bbmodel:dragon");
+        registry.setBones(actor, Map.of("head", BoneTransform.rotation(25, 0, 0)), 90_000, 1_000_000L);
+        registry.clearSeqs();
+        assertEquals(0, registry.get(actor).seq());
+        assertEquals("bbmodel:dragon", registry.get(actor).modelId());
+        assertEquals(25f, registry.get(actor).sample(2_000_000L).get("head").rx());
+    }
+
+    @Test
     void unknownEntitiesAreNotPosed() {
         ClientPoseRegistry registry = new ClientPoseRegistry();
         assertNull(registry.get(UUID.randomUUID()));

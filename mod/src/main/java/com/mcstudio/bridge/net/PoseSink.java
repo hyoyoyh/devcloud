@@ -15,4 +15,8 @@ public interface PoseSink {
     default S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
         return new S2CPacket.ModelStatus(upload.modelId(), false, "this bridge does not accept model uploads");
     }
+
+    /** A dashboard completed HELLO and starts a new seq sequence; stored poses should forget their old seq. */
+    default void onDashboardHello() {
+    }
 }

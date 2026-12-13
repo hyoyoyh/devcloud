@@ -76,7 +76,7 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 
 | ID | 이름 | 구조 | 비고 |
 |---|---|---|---|
-| `0x01` | HELLO | `[0x01, protoVer:uint, client:str]` | 연결 직후 1회. 버전이 다르면 `ERROR(1)` 후 연결 종료 |
+| `0x01` | HELLO | `[0x01, protoVer:uint, client:str]` | 연결 직후 1회. 버전이 다르면 `ERROR(1)` 후 연결 종료. 버전이 맞으면 모드는 **반영 seq 기준을 초기화**함(새로고침한 웹은 seq를 1부터 다시 시작하므로, 이전 세션의 큰 seq가 남아 있으면 applyHz가 0으로 보임) |
 | `0x02` | PING | `[0x02, t:float64]` | 1초 주기 |
 | `0x10` | SET_HEAD_ROT | `[0x10, seq:uint32, target, x:f32, y:f32, z:f32]` | v1 호환. `head` 본 회전만 바꿈 |
 | `0x11` | SET_BONES | `[0x11, seq:uint32, target, bones:[본 트랜스폼…]]` | 최대 60Hz, 한 패킷에 본 최대 64개. **부분 업데이트**(나열한 본만 교체) |
@@ -185,3 +185,5 @@ P = CB 3F F8 00 00 00 00 00 00   CB 40 50 00 00 00 00 00 00   CB C0 02 00 00 00 
 | 2 | MALFORMED: MessagePack 오류, 필드 부족, 알 수 없는 target, NaN/Infinity, 잘못된 본 이름/모델 ID, 본 64개 초과 |
 | 3 | UNKNOWN_PACKET |
 | 4 | UNSUPPORTED_FRAME (Text 프레임) |
+
+패킷 처리 중 모드 쪽에서 예기치 않은 예외가 나도 연결을 끊지 않고 `ERROR(2)`로 답합니다(끊으면 웹이 재연결하면서 같은 패킷, 예를 들어 모델 업로드를 무한히 다시 보냄). 잘못된 `.bbmodel`은 모양과 상관없이(짧은 배열, `null` 원소 등) `MODEL_STATUS(ok=false)`로 보고됩니다.

@@ -38,6 +38,12 @@ export function CameraPip({ client, connected, enabled, onEnabled }: Props) {
   }, [client, enabled]);
   useEffect(() => () => client.setStreamEnabled(false), [client]);
 
+  // A lost connection must not leave the last frame up looking like a live (frozen) game view.
+  useEffect(() => {
+    const c = canvas.current;
+    if (!connected && c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+  }, [connected, enabled]);
+
   useEffect(() => {
     if (!enabled) {
       setStats(null);

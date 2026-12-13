@@ -10,7 +10,6 @@ import java.util.Map;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 /**
@@ -72,8 +71,11 @@ public final class BbModelParser {
                 tree.cubes.addAll(cubes.values());
             }
             return new BbModel(format, List.copyOf(textures), tree);
-        } catch (JsonParseException | IllegalStateException | ClassCastException | IllegalArgumentException e) {
-            throw new BbModelException("invalid .bbmodel: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // Gson reports bad shapes with many unchecked types: IllegalStateException / ClassCastException (wrong
+            // type), IndexOutOfBoundsException (short array such as "uv": [0, 0]), UnsupportedOperationException
+            // (null array element), NullPointerException (missing object). Any of them is a bad file, never a crash.
+            throw new BbModelException("invalid .bbmodel: " + e, e);
         }
     }
 

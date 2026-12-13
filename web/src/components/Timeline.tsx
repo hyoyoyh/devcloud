@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { memo, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { CAMERA_TRACK, findCameraKey, type CameraTrack } from '../timeline/camera';
 import { findKey, MAX_LENGTH, type BezierHandles, type Interp, type Timeline as TimelineData } from '../timeline/model';
 import { BezierEditor } from './BezierEditor';
@@ -37,56 +37,177 @@ interface Props {
 
 const pct = (frame: number, length: number) => `${(Math.max(0, Math.min(length, frame)) / length) * 100}%`;
 
+const keyAt = (timeline: TimelineData, camera: CameraTrack, bone: string, f: number) =>
+  bone === CAMERA_TRACK ? findCameraKey(camera, f) : findKey(timeline, bone, f);
+
+/**
+ * Number input that keeps what is being typed while it has focus. Every complete number is applied right away (so the
+ * spinner arrows work), but an empty or half-typed field never is: clearing "120" to type "240" must not set the
+ * length to 1 (Number('') is 0) or snap the field to the clamped value under the cursor. Blur shows the real value.
+ */
+function NumberField({ value, min, max, onCommit, label, testId }: {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (n: number) => void;
+  label?: string;
+  testId?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      className="num"
+      type="number"
+      aria-label={label}
+      data-testid={testId}
+      min={min}
+      max={max}
+      value={draft ?? String(value)}
+      onChange={(e) => {
+        const text = e.target.value;
+        setDraft(text);
+        const n = Number(text);
+        if (text.trim() !== '' && Number.isFinite(n)) onCommit(n);
+      }}
+      onBlur={() => setDraft(null)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') setDraft(null);
+      }}
+    />
+  );
+}
+
+interface RowHandlers {
+  scrub(e: ReactPointerEvent<HTMLDivElement>): void;
+  scrubMove(e: ReactPointerEvent<HTMLDivElement>): void;
+  keyDown(bone: string, frame: number): (e: ReactPointerEvent<HTMLButtonElement>) => void;
+  keyMove(e: ReactPointerEvent<HTMLButtonElement>): void;
+  keyUp(): void;
+}
+
+interface RowsProps {
+  timeline: TimelineData;
+  camera: CameraTrack;
+  bone: string;
+  selectedKey: KeyRef | null;
+  /** Stable for the component's lifetime (reads the latest props through a ref). */
+  h: RowHandlers;
+}
+
+/**
+ * Ruler, camera row and bone rows. Memoized: during playback the parent re-renders at 60 Hz (and at 10 Hz from STATUS)
+ * but only the playhead moves, so the key buttons of a large rig are not rebuilt every frame.
+ */
+const TrackRows = memo(function TrackRows({ timeline, camera, bone, selectedKey, h }: RowsProps) {
+  const ticks: number[] = [];
+  const step = timeline.length > 600 ? 100 : timeline.length > 240 ? 30 : timeline.length > 60 ? 10 : 5;
+  for (let f = 0; f <= timeline.length; f += step) ticks.push(f);
+  const cameraSelected = selectedKey?.bone === CAMERA_TRACK;
+  return (
+    <>
+      <div className="tl-ruler" data-testid="tl-ruler" onPointerDown={h.scrub} onPointerMove={h.scrubMove}>
+        {ticks.map((f) => (
+          <span key={f} className="tl-tick" style={{ left: pct(f, timeline.length) }}>
+            {f}
+          </span>
+        ))}
+      </div>
+      <div className="tl-track tl-camera" data-testid="tl-camera" onPointerDown={h.scrub} onPointerMove={h.scrubMove}>
+        {camera.keys.map((k) => {
+          const isSel = cameraSelected && selectedKey?.frame === k.frame;
+          return (
+            <button
+              type="button"
+              key={k.frame}
+              className={`tl-key camera${isSel ? ' selected' : ''}${k.interp === 'bezier' ? ' bezier' : ''}`}
+              style={{ left: pct(k.frame, timeline.length) }}
+              data-testid={`camkey-${k.frame}`}
+              title={`카메라 · 프레임 ${k.frame} · FOV ${k.pose.fov.toFixed(0)}° · ${k.interp === 'bezier' ? '베지어' : '선형'}`}
+              onPointerDown={h.keyDown(CAMERA_TRACK, k.frame)}
+              onPointerMove={h.keyMove}
+              onPointerUp={h.keyUp}
+            />
+          );
+        })}
+      </div>
+      {timeline.tracks.map((t) => (
+        <div
+          key={t.bone}
+          className={`tl-track${bone === t.bone ? ' active' : ''}`}
+          onPointerDown={h.scrub}
+          onPointerMove={h.scrubMove}
+        >
+          {t.keys.map((k) => {
+            const isSel = selectedKey?.bone === t.bone && selectedKey.frame === k.frame;
+            return (
+              <button
+                type="button"
+                key={k.frame}
+                className={`tl-key${isSel ? ' selected' : ''}${k.interp === 'bezier' ? ' bezier' : ''}`}
+                style={{ left: pct(k.frame, timeline.length) }}
+                data-testid={`key-${t.bone}-${k.frame}`}
+                title={`${t.bone} · 프레임 ${k.frame} · ${k.interp === 'bezier' ? '베지어' : '선형'}`}
+                onPointerDown={h.keyDown(t.bone, k.frame)}
+                onPointerMove={h.keyMove}
+                onPointerUp={h.keyUp}
+              />
+            );
+          })}
+        </div>
+      ))}
+    </>
+  );
+});
+
 /** Frame-based timeline: transport, scrubbing, per-bone keyframe tracks and the interpolation of the selected key. */
 export function Timeline(p: Props) {
   const { timeline, frame } = p;
   const ruler = useRef<HTMLDivElement>(null);
   const keyDrag = useRef<KeyRef | null>(null);
+  const live = useRef(p);
+  live.current = p;
 
-  const frameAt = (clientX: number): number => {
-    const rect = ruler.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0) return 0;
-    return Math.round(((clientX - rect.left) / rect.width) * timeline.length);
-  };
+  const h = useMemo<RowHandlers>(() => {
+    const frameAt = (clientX: number): number => {
+      const rect = ruler.current?.getBoundingClientRect();
+      if (!rect || rect.width === 0) return 0;
+      return Math.round(((clientX - rect.left) / rect.width) * live.current.timeline.length);
+    };
+    return {
+      scrub(e) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        live.current.onSeek(frameAt(e.clientX));
+      },
+      scrubMove(e) {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) live.current.onSeek(frameAt(e.clientX));
+      },
+      keyDown: (bone, kf) => (e) => {
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        keyDrag.current = { bone, frame: kf };
+        if (bone !== CAMERA_TRACK) live.current.onSelectBone(bone);
+        live.current.onSelectKey({ bone, frame: kf });
+        live.current.onSeek(kf);
+      },
+      keyMove(e) {
+        const k = keyDrag.current;
+        if (!k || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const { timeline: tl, camera } = live.current;
+        const to = Math.max(0, Math.min(tl.length, frameAt(e.clientX)));
+        // Never drop a key on top of another one: that would silently delete it.
+        if (to === k.frame || keyAt(tl, camera, k.bone, to)) return;
+        live.current.onMoveKey(k, to);
+        keyDrag.current = { bone: k.bone, frame: to };
+      },
+      keyUp() {
+        keyDrag.current = null;
+      },
+    };
+  }, []);
 
-  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    p.onSeek(frameAt(e.clientX));
-  };
-  const scrubMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) p.onSeek(frameAt(e.clientX));
-  };
-
-  const keyAt = (bone: string, f: number) =>
-    bone === CAMERA_TRACK ? findCameraKey(p.camera, f) : findKey(timeline, bone, f);
-
-  const keyDown = (bone: string, kf: number) => (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    keyDrag.current = { bone, frame: kf };
-    if (bone !== CAMERA_TRACK) p.onSelectBone(bone);
-    p.onSelectKey({ bone, frame: kf });
-    p.onSeek(kf);
-  };
-  const keyMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const k = keyDrag.current;
-    if (!k || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    const to = Math.max(0, Math.min(timeline.length, frameAt(e.clientX)));
-    // Never drop a key on top of another one: that would silently delete it.
-    if (to === k.frame || keyAt(k.bone, to)) return;
-    p.onMoveKey(k, to);
-    keyDrag.current = { bone: k.bone, frame: to };
-  };
-  const keyUp = () => {
-    keyDrag.current = null;
-  };
-
-  const sel = p.selectedKey ? keyAt(p.selectedKey.bone, p.selectedKey.frame) : undefined;
+  const sel = p.selectedKey ? keyAt(timeline, p.camera, p.selectedKey.bone, p.selectedKey.frame) : undefined;
   const cameraSelected = p.selectedKey?.bone === CAMERA_TRACK;
   const hasKeyHere = findKey(timeline, p.bone, Math.round(frame)) !== undefined;
-  const ticks: number[] = [];
-  const step = timeline.length > 600 ? 100 : timeline.length > 240 ? 30 : timeline.length > 60 ? 10 : 5;
-  for (let f = 0; f <= timeline.length; f += step) ticks.push(f);
 
   return (
     <section className="card timeline" data-testid="timeline">
@@ -107,39 +228,20 @@ export function Timeline(p: Props) {
         </label>
         <label>
           프레임{' '}
-          <input
-            className="num"
-            type="number"
-            data-testid="tl-frame"
-            min={0}
-            max={timeline.length}
-            value={Math.round(frame)}
-            onChange={(e) => p.onSeek(Number(e.target.value))}
-          />{' '}
+          <NumberField testId="tl-frame" min={0} max={timeline.length} value={Math.round(frame)} onCommit={p.onSeek} />{' '}
           /{' '}
-          <input
-            className="num"
-            type="number"
-            aria-label="길이(프레임)"
-            data-testid="tl-length"
+          <NumberField
+            label="길이(프레임)"
+            testId="tl-length"
             min={1}
             max={MAX_LENGTH}
             value={timeline.length}
-            onChange={(e) => p.onLength(Number(e.target.value))}
+            onCommit={p.onLength}
           />
         </label>
         <label>
           FPS{' '}
-          <input
-            className="num"
-            type="number"
-            aria-label="FPS"
-            data-testid="tl-fps"
-            min={1}
-            max={120}
-            value={timeline.fps}
-            onChange={(e) => p.onFps(Number(e.target.value))}
-          />
+          <NumberField label="FPS" testId="tl-fps" min={1} max={120} value={timeline.fps} onCommit={p.onFps} />
         </label>
         <span className="tl-sep" />
         <label className="toggle" title="슬라이더·기즈모로 본을 움직이면 현재 프레임에 키를 자동으로 만듭니다">
@@ -173,56 +275,7 @@ export function Timeline(p: Props) {
         </div>
         <div className="tl-scroll">
           <div className="tl-area" ref={ruler}>
-            <div className="tl-ruler" data-testid="tl-ruler" onPointerDown={scrub} onPointerMove={scrubMove}>
-              {ticks.map((f) => (
-                <span key={f} className="tl-tick" style={{ left: pct(f, timeline.length) }}>
-                  {f}
-                </span>
-              ))}
-            </div>
-            <div className="tl-track tl-camera" data-testid="tl-camera" onPointerDown={scrub} onPointerMove={scrubMove}>
-              {p.camera.keys.map((k) => {
-                const isSel = cameraSelected && p.selectedKey?.frame === k.frame;
-                return (
-                  <button
-                    type="button"
-                    key={k.frame}
-                    className={`tl-key camera${isSel ? ' selected' : ''}${k.interp === 'bezier' ? ' bezier' : ''}`}
-                    style={{ left: pct(k.frame, timeline.length) }}
-                    data-testid={`camkey-${k.frame}`}
-                    title={`카메라 · 프레임 ${k.frame} · FOV ${k.pose.fov.toFixed(0)}° · ${k.interp === 'bezier' ? '베지어' : '선형'}`}
-                    onPointerDown={keyDown(CAMERA_TRACK, k.frame)}
-                    onPointerMove={keyMove}
-                    onPointerUp={keyUp}
-                  />
-                );
-              })}
-            </div>
-            {timeline.tracks.map((t) => (
-              <div
-                key={t.bone}
-                className={`tl-track${p.bone === t.bone ? ' active' : ''}`}
-                onPointerDown={scrub}
-                onPointerMove={scrubMove}
-              >
-                {t.keys.map((k) => {
-                  const isSel = p.selectedKey?.bone === t.bone && p.selectedKey.frame === k.frame;
-                  return (
-                    <button
-                      type="button"
-                      key={k.frame}
-                      className={`tl-key${isSel ? ' selected' : ''}${k.interp === 'bezier' ? ' bezier' : ''}`}
-                      style={{ left: pct(k.frame, timeline.length) }}
-                      data-testid={`key-${t.bone}-${k.frame}`}
-                      title={`${t.bone} · 프레임 ${k.frame} · ${k.interp === 'bezier' ? '베지어' : '선형'}`}
-                      onPointerDown={keyDown(t.bone, k.frame)}
-                      onPointerMove={keyMove}
-                      onPointerUp={keyUp}
-                    />
-                  );
-                })}
-              </div>
-            ))}
+            <TrackRows timeline={timeline} camera={p.camera} bone={p.bone} selectedKey={p.selectedKey} h={h} />
             <div className="tl-playhead" data-testid="tl-playhead" style={{ left: pct(frame, timeline.length) }} />
           </div>
           {timeline.tracks.length === 0 && (

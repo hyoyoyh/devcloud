@@ -40,6 +40,11 @@ public record PoseState(
         return new PoseState(newModelId, to, to, 0, 0, lastUpdateNanos, seq);
     }
 
+    /** Same pose, different seq: {@code 0} means "not from the current dashboard session" (not counted as applied). */
+    public PoseState withSeq(long newSeq) {
+        return new PoseState(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, newSeq);
+    }
+
     public PoseState reset() {
         return new PoseState(modelId, Map.of(), Map.of(), 0, 0, 0, seq);
     }

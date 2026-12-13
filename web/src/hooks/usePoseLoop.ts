@@ -63,19 +63,18 @@ export function usePoseLoop(
       } else if (!dirty.current) {
         return;
       }
+      // Fixed-step schedule keeps the average at 60 Hz on 120/144 Hz displays as well; after an idle gap it restarts
+      // from now instead of bursting to catch up. The slot is used up even when the send fails (offline, socket backed
+      // up): retrying on every display frame would run the generator and re-render the app at 120-144 Hz.
+      nextDue += SEND_INTERVAL_MS;
+      if (nextDue < now) nextDue = now + SEND_INTERVAL_MS;
       // The mod rejects a whole packet that contains an invalid bone name.
       const bones = Object.entries(current).filter(([name]) => BONE_NAME.test(name));
       if (bones.length === 0) {
         dirty.current = false;
         return;
       }
-      if (client.sendBones(s.target, bones)) {
-        dirty.current = false;
-        // Fixed-step schedule keeps the average at 60 Hz on 120/144 Hz displays as well;
-        // after an idle gap it restarts from now instead of bursting to catch up.
-        nextDue += SEND_INTERVAL_MS;
-        if (nextDue < now) nextDue = now + SEND_INTERVAL_MS;
-      }
+      if (client.sendBones(s.target, bones)) dirty.current = false;
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);

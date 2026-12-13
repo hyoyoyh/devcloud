@@ -20,6 +20,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -111,6 +112,44 @@ class BridgeServerTest {
         System.arraycopy(head, 0, padded, 0, head.length);
         client.sendRaw(padded);
         assertEquals(Protocol.ERR_MALFORMED, client.next(S2CPacket.Error.class).code());
+        client.close();
+    }
+
+    @Test
+    void failingSinkAnswersWithAnErrorAndKeepsTheConnection() throws Exception {
+        server.stop();
+        AtomicInteger hellos = new AtomicInteger();
+        server = new BridgeServer("127.0.0.1", 0, state, new PoseSink() {
+            @Override
+            public void accept(C2SPacket packet) {
+                received.add(packet);
+            }
+
+            @Override
+            public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
+                throw new IndexOutOfBoundsException("Index 2 out of bounds for length 2");
+            }
+
+            @Override
+            public void onDashboardHello() {
+                hellos.incrementAndGet();
+            }
+        }, "test-version", "test");
+        port = server.start().get(5, TimeUnit.SECONDS);
+        state.markApplied(5000);
+
+        TestClient client = TestClient.connect(port, null);
+        client.send(new C2SPacket.Hello(Protocol.VERSION, "junit"));
+        client.next(S2CPacket.Welcome.class);
+        assertEquals(1, hellos.get());
+        assertEquals(-1, state.lastAppliedSeq());
+
+        client.send(new C2SPacket.UploadModel("broken", "{}".getBytes()));
+        assertEquals(Protocol.ERR_MALFORMED, client.next(S2CPacket.Error.class).code());
+        // still open: the next packet is handled normally
+        client.send(new C2SPacket.Ping(7));
+        assertEquals(new S2CPacket.Pong(7), client.next(S2CPacket.Pong.class));
+        assertFalse(client.closed.isDone());
         client.close();
     }
 

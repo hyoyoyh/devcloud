@@ -1,5 +1,5 @@
 # 프로젝트 개발 상태 명세서
-*최종 업데이트: 2026-12-12*
+*최종 업데이트: 2026-12-13*
 
 ## 1. 현재까지 완료된 구현 내역
 - 프로젝트 초기 설정, DevCloud 환경, CLAUDE.md 워크플로우, Claude Code 세션 훅(자동 pull/push) 구성 완료
@@ -64,7 +64,24 @@
   - standalone 브릿지: 같은 인코더/스트리머로 합성 프레임 24fps(배경색 = 카메라 yaw), stdin `snap [x y z yaw pitch roll fov]`으로 F9 흉내
   - 검증: mod 테스트 59개(+15: 골든/왕복/검증, JPEG 행 뒤집기·색, latest-wins·버퍼 고정, 페이서, 구독 필터·anchor), web 테스트 69개(+21: 카메라 샘플링/경로/좌표, ZIP/프로젝트), `tsc`/`vite build`/`gradlew build` 통과, Mixin 대상 멤버를 MC 1.21.1 jar와 javap로 대조. Playwright E2E 23항목: PIP 24fps·미러 모드, F9 → 프레임 0/60 키, 가상 카메라 ON → WORLD 모드·yaw에 따라 프레임 색 변화, 프레임 30에서 yaw 135° 보간, 오버레이 위치, 베지어 타이밍, 저장 → 새로고침 → 불러오기(키·타이밍·모델·카메라 상태 복원)
 
+- **전체 코드 리뷰 + 버그 수정 (2026-12-13, 브랜치 `claude/trusting-mayer-pz86ez` = `feature/phase1-bridge-core` + 수정)**. 프로토콜 v4 유지, 패킷 바이트 변경 없음
+  - [P0] 잘못된 `.bbmodel` 업로드(짧은 `uv`/`origin` 배열, `null` 원소, 객체 텍스처 인덱스)가 `BbModelParser`에서 `IndexOutOfBounds`/`UnsupportedOperation`/NPE로 새어 나가 Netty가 연결을 끊음 → 웹이 재연결할 때마다 같은 모델을 다시 올려 **무한 재연결 루프**. 파서가 모든 `RuntimeException`을 `BbModelException`으로 바꾸고, `ClientPoseSink.uploadModel`도 `MODEL_STATUS(ok=false)`로 보고, `BridgeFrameHandler`는 처리 예외를 `ERROR(2)`로 답하고 연결 유지
+  - [P0] 타임라인/카메라 키가 메모리에만 있는데 새로고침·탭 닫기 경고가 없었음 → 마지막 저장/불러오기 이후 키가 바뀌었으면 `beforeunload` 확인 + 헤더에 "● 저장 안 됨" 표시
+  - [P1] 웹을 새로고침하면 seq가 1부터 다시 시작하는데 모드의 `lastAppliedSeq`가 이전 세션 값이라 **applyHz 0 / seq 차이 폭증**이 수 분~수 시간 지속 → HELLO 시 `BridgeState.resetAppliedSeq()` + `ClientPoseRegistry.clearSeqs()`(포즈는 유지, seq만 0)
+  - [P1] `usePoseLoop`이 전송 실패(연결 끊김/소켓 적체) 시 매 rAF(120~144Hz)마다 생성기·`setPose`를 돌려 앱 전체가 화면 주사율로 리렌더 → 실패해도 60Hz 슬롯 소비. `droppedFrames`도 프레임마다가 아니라 1초마다 게시
+  - [P1] `BridgeClient`: 이전 소켓의 늦은 `close`가 새 연결의 핑 타이머를 지워 RTT가 멈추던 경합 → 모든 핸들러가 현재 소켓이 아니면 무시
+  - [P1] 재생 중 타임라인이 60Hz(+STATUS 10Hz)로 모든 키 버튼을 다시 그림 → 눈금자·트랙 행을 `memo`(`TrackRows`) + 안정 핸들러, 플레이헤드만 갱신
+  - [P2] Space/←/→가 사인파 테스트를 끄지 않아 재생 상태인데 플레이헤드가 멈추던 문제, 길이/FPS/프레임 입력을 지우면 `Number('')=0`으로 길이 1·FPS 1이 되던 문제(`NumberField`: 입력 중 초안 유지, 빈 값 무시), 프로토콜 불일치 오류가 재연결마다 지워지던 문제(WELCOME에서만 지움), 연결이 끊겨도 PIP에 마지막 프레임이 남던 문제
+  - 검증: mod 테스트 63개(+4), web 테스트 72개(+3, 새 `BridgeClient.test.ts`는 수정 전 코드에서 3개 모두 실패 확인), `tsc`/`vite build`/`gradlew build` 통과. Playwright(headless Chromium + standalone 브릿지 + `vite preview`) 16항목: 업로드·자동 키·저장 안 됨 표시·beforeunload·길이/FPS 입력·Space로 사인파 해제 후 재생·키 버튼 DOM 유지·재생 60Hz·콘솔 오류 없음. 짧은 `uv` 모델 업로드 → "모드가 거부함 … IndexOutOfBoundsException" 표시, 연결 유지(소켓 1개)
+  - 환경: 이 세션용 개인 클라우드 환경 `devcloud` 생성(maven.neoforged.net, maven.parchmentmc.org, Mojang 호스트 허용) → DevCloud에서 `./gradlew build` 가능
+
 ## 2. 아직 해결되지 않은 이슈 및 버그
+- **2026-12-13 리뷰 요청 범위 중 저장소에 없는 기능**: `/desktop`(Tauri/Rust, 런처·모드/쉐이더/리소스팩 관리, Always on Top, 우클릭 메뉴), `.bobj` 모델, F7 리플레이 녹화/카운트다운, `C2S_SPAWN_ACTOR`(우클릭 레이캐스트 소환), `S2C_CAMERA_RELEASED`, 프로토콜 v5, Inspector/MultiActorSyncLoop(멀티 액터), Undo/Redo, 자동저장. 원격 저장소에는 `main`과 `feature/phase1-bridge-core`(Phase 4, v4)만 있음. 다른 PC에 푸시되지 않은 작업이 있다면 푸시 후 다시 리뷰 필요. `cargo test`는 Rust 크레이트가 없어 실행 불가
+- 리뷰에서 찾았지만 고치지 않은 항목(P2)
+  - `UPLOAD_MODEL` 파싱(최대 16 MiB JSON)이 Netty I/O 스레드에서 실행됨. 같은 워커의 STATUS 타이머·PING이 파싱 동안 멈춤. 별도 실행기로 옮기려면 MODEL_STATUS 응답 순서를 정해야 함
+  - `ClientModelRegistry`는 서로 다른 id 32개를 올리면 게임 재시작 전까지 새 업로드를 거부(축출 없음, 의도된 메모리 상한). 웹에는 거부 메시지가 표시됨
+  - 대상(SELECTED/PLAYER)을 바꿔도 불러온 bbmodel이 새 대상에 자동 적용되지 않음("선택한 대상에 적용" 버튼 필요)
+  - 본 이름 `__proto__`/`constructor`가 `BONE_NAME` 정규식을 통과함. 웹의 `PoseMap`(일반 객체)에서 오동작 가능(실제 모델에서는 드묾)
 - **게임 안 렌더링은 미검증**: 이 DevCloud 환경에는 GUI가 없어 `runClient`를 실행할 수 없음. 아래 항목은 컴파일만 확인한 상태
   - `RenderPlayerEvent`/`RenderLivingEvent` 취소 후 재렌더링, 스킨/슬림 모델 전환, 레이어(갑옷/아이템) 추종
   - **bbmodel 렌더링의 면 UV 방향(특히 down/up 면)과 회전 부호**는 Blockbench 규칙을 추정해 구현했으므로 실제 모델로 확인 필요. 웹 뷰어와 모드가 같은 표를 쓰므로, **실제 Blockbench와 웹 뷰어를 비교해 어긋나면 `BbMesh.java`와 `mesh.ts`를 함께 고칠 것**
@@ -99,12 +116,12 @@
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. **사용자 PC에서 Phase 4 게임 안 검증 (최우선)**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP에 플레이어 시점(미러)이 나오는지 → F9 두 번(다른 위치·프레임) → "가상 카메라 사용" → PIP가 WORLD 모드로 경로를 따라가는지, **메인 화면 청크 깜빡임·FPS·사운드 위치** 확인. 이어서 Sodium, Iris(셰이더 on/off), Fabulous에서 반복. 문제가 있으면 로그의 "Virtual camera render failed"와 PIP 모드 표시를 기록
-2. 이전 미검증 항목: 타임라인 재생·기즈모·IK가 인게임 모델에 반영되는지, bbmodel UV/회전 부호, 재연결 재업로드
-3. **(C) 인게임 F8 모션 녹화**: 모드는 키 입력과 캡처만, 수학 금지. S2C 녹화 토글/프레임 패킷(프로토콜 v5) → 웹 타임라인 트랙으로 변환. F9 스냅샷과 같은 키 매핑/브로드캐스트 구조 재사용
-4. 카메라 편집 개선(선택): 뷰포트에서 키/베지어 핸들 드래그, 키 수치 입력, "경로로 시점 맞추기" 버튼, 카메라 기준 액터 시점 미리보기
-5. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → 검증 끝나면 `feature/phase1-bridge-core` → `main` PR
-6. 후보: 실행 취소, 다중 키 선택, 영상 녹화(스트림 프레임을 파일로), 엔티티 목록 S2C, 업로드 모델 삭제 패킷
+1. **기능 범위 확인 (최우선)**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
+2. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
+3. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
+4. 위 2절 P2 중 `UPLOAD_MODEL` 파싱을 Netty I/O 스레드 밖으로 이동(대용량 모델 업로드 중 STATUS/PING 정지 해소)
+5. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
+6. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것

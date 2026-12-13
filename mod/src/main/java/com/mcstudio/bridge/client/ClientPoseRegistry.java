@@ -31,6 +31,11 @@ public final class ClientPoseRegistry {
         poses.computeIfPresent(uuid, (id, cur) -> cur.reset());
     }
 
+    /** Keeps every pose but marks its seq as belonging to an earlier dashboard session (see PoseState#withSeq). */
+    public void clearSeqs() {
+        poses.replaceAll((id, pose) -> pose.withSeq(0));
+    }
+
     public void remove(UUID uuid) {
         poses.remove(uuid);
     }

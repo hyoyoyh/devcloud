@@ -24,6 +24,18 @@ class BridgeStateTest {
     }
 
     @Test
+    void reloadedDashboardRestartsSeqAfterReset() {
+        BridgeState state = new BridgeState();
+        state.markApplied(200_000);
+        // Without a reset, a reloaded page's seq 1 looks 199 999 steps older and is never counted.
+        assertFalse(state.markApplied(1));
+        state.resetAppliedSeq();
+        assertTrue(state.markApplied(1));
+        assertTrue(state.markApplied(2));
+        assertEquals(2, state.lastAppliedSeq());
+    }
+
+    @Test
     void seqWrapStillCountsAsNewer() {
         assertTrue(BridgeState.isNewer(1, 0xFFFF_FFFFL));
         assertFalse(BridgeState.isNewer(0xFFFF_FFFFL, 1));

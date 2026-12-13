@@ -83,6 +83,24 @@ export default function App() {
   live.current.length = timeline.length;
   live.current.camera = camera;
   const [autoKey, setAutoKey] = useState(true);
+
+  // Keys and camera keys live only in memory: warn before a reload / tab close would throw unsaved ones away.
+  // "Saved" = the exact timeline and camera objects last written to or read from a .mcstudio file (edits replace them).
+  const saved = useRef<{ timeline: TimelineData; camera: CameraTrack }>({ timeline, camera });
+  const unsaved =
+    (timeline !== saved.current.timeline || camera !== saved.current.camera) &&
+    (timeline.tracks.length > 0 || camera.keys.length > 0);
+  const unsavedRef = useRef(unsaved);
+  unsavedRef.current = unsaved;
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!unsavedRef.current) return;
+      e.preventDefault();
+      e.returnValue = ''; // older Chromium needs returnValue set to show the prompt
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
   const [selectedKey, setSelectedKey] = useState<KeyRef | null>(null);
 
   // Scrubbing / pausing: show (and, through the dirty flag, send) every animated bone at the new frame.
@@ -185,8 +203,18 @@ export default function App() {
   };
 
   // Space: play/pause. Delete: remove the selected key. Arrows: step one frame. Not while typing in a field.
-  const actions = useRef({ toggle: player.toggle, seek: player.seek, removeKey });
-  actions.current = { toggle: player.toggle, seek: player.seek, removeKey };
+  // Same as the transport buttons: playback and seeking take over from the sine test (otherwise `playing` turns on
+  // while the sine generator keeps driving the pose, the playhead freezes and the gizmo stays locked).
+  const togglePlay = () => {
+    setSineMode(false);
+    player.toggle();
+  };
+  const seekTo = (f: number) => {
+    setSineMode(false);
+    player.seek(f);
+  };
+  const actions = useRef({ toggle: togglePlay, seek: seekTo, removeKey });
+  actions.current = { toggle: togglePlay, seek: seekTo, removeKey };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -237,6 +265,7 @@ export default function App() {
         setTarget(project.target);
         setTimeline(project.timeline);
         setCamera(project.camera);
+        saved.current = { timeline: project.timeline, camera: project.camera };
         setCameraEnabled(project.cameraEnabled && project.camera.keys.length > 0);
         setPose(project.pose);
         setSelectedKey(null);
@@ -270,6 +299,7 @@ export default function App() {
         cameraEnabled,
         pose,
       });
+      saved.current = { timeline, camera };
       const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/zip' }));
       const a = document.createElement('a');
       a.href = url;
@@ -327,6 +357,7 @@ export default function App() {
         <ProjectBar
           name={projectName}
           busy={projectBusy}
+          unsaved={unsaved}
           message={projectMessage}
           onName={setProjectName}
           onSave={() => void saveCurrentProject()}
@@ -422,16 +453,10 @@ export default function App() {
         autoKey={autoKey}
         bone={bone}
         selectedKey={selectedKey}
-        onTogglePlay={() => {
-          setSineMode(false);
-          player.toggle();
-        }}
+        onTogglePlay={togglePlay}
         onLoop={player.setLoop}
         onAutoKey={setAutoKey}
-        onSeek={(f) => {
-          setSineMode(false);
-          player.seek(f);
-        }}
+        onSeek={seekTo}
         onAddKey={addKey}
         onDeleteKey={removeKey}
         onSelectBone={setBone}

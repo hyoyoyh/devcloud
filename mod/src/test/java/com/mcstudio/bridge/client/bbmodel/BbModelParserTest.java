@@ -73,6 +73,20 @@ class BbModelParserTest {
     }
 
     @Test
+    void malformedShapesAreBbModelExceptionsNotCrashes() {
+        String cube = "{\"resolution\":{\"width\":16,\"height\":16},\"textures\":[],\"outliner\":[],\"elements\":[%s]}";
+        // short uv array (IndexOutOfBoundsException), null vector element (UnsupportedOperationException),
+        // object where a texture index belongs (UnsupportedOperationException), short origin vector
+        for (String element : new String[] {
+                "{\"uuid\":\"a\",\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"north\":{\"uv\":[0,0],\"texture\":0}}}",
+                "{\"uuid\":\"a\",\"from\":[null,0,0],\"to\":[1,1,1]}",
+                "{\"uuid\":\"a\",\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"north\":{\"uv\":[0,0,1,1],\"texture\":{}}}}",
+                "{\"uuid\":\"a\",\"from\":[0,0],\"to\":[1,1,1]}"}) {
+            assertThrows(BbModelException.class, () -> BbModelParser.parse(String.format(cube, element)), element);
+        }
+    }
+
+    @Test
     void rejectsGarbage() {
         assertThrows(BbModelException.class, () -> BbModelParser.parse("not json"));
         assertThrows(BbModelException.class, () -> BbModelParser.parse("[1,2]"));

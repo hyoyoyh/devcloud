@@ -51,6 +51,17 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
                     "only UPLOAD_MODEL may exceed " + Protocol.MAX_POSE_FRAME_BYTES + " bytes"));
             return;
         }
+        try {
+            dispatch(ctx, packet);
+        } catch (RuntimeException e) {
+            // A sink bug or an unexpected payload must not close the connection: the dashboard would reconnect and
+            // resend the same packet (e.g. its model upload) forever. Report it and keep the connection.
+            BridgeServer.logger().warn("Failed to handle {} from the dashboard", packet.getClass().getSimpleName(), e);
+            send(ctx, new S2CPacket.Error(Protocol.ERR_MALFORMED, "could not handle packet: " + e));
+        }
+    }
+
+    private void dispatch(ChannelHandlerContext ctx, C2SPacket packet) {
         switch (packet) {
             case C2SPacket.UploadModel upload -> send(ctx, server.poseSink().uploadModel(upload));
             case C2SPacket.SetHeadRot rot -> receivePose(rot);
@@ -68,6 +79,10 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
                     return;
                 }
                 BridgeServer.logger().info("Dashboard says hello: {}", hello.clientName());
+                // A (re)loaded dashboard restarts its seq at 1: forget the previous session's seqs, or every new one
+                // would look older and applyHz would read 0 until the new seq caught up.
+                server.poseSink().onDashboardHello();
+                server.state().resetAppliedSeq();
                 send(ctx, new S2CPacket.Welcome(Protocol.VERSION, server.modVersion(), server.side()));
             }
         }

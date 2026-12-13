@@ -45,6 +45,11 @@ public final class BridgeState {
         return true;
     }
 
+    /** A new dashboard session starts its seq at 1 again; the next applied seq is accepted whatever its value. */
+    public void resetAppliedSeq() {
+        lastAppliedSeq = -1;
+    }
+
     /** uint32 serial-number comparison (RFC 1982), so the wrap from 2^32-1 to 1 still counts as newer. */
     static boolean isNewer(long seq, long than) {
         long diff = (seq - than) & 0xFFFF_FFFFL;

@@ -64,6 +64,8 @@ export class BridgeClient {
   };
   private seq = 0;
   private txCount = 0;
+  /** Published with txHz once a second: a re-render per dropped frame would add load exactly when the socket is busy. */
+  private dropped = 0;
   private reconnectDelay = RECONNECT_MIN_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -82,7 +84,7 @@ export class BridgeClient {
     if (!this.stopped) return;
     this.stopped = false;
     this.rateTimer = setInterval(() => {
-      this.update({ txHz: this.txCount });
+      this.update({ txHz: this.txCount, droppedFrames: this.dropped });
       this.txCount = 0;
     }, 1000);
     this.connect('connecting');
@@ -145,7 +147,7 @@ export class BridgeClient {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
-      this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
+      this.dropped++;
       return false;
     }
     // The mod rejects packets with more than 64 bones; large rigs are split (each part is a partial update).
@@ -193,9 +195,14 @@ export class BridgeClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
+    // Every handler ignores a socket that is no longer this.ws (stopped, or replaced after a reconnect): a late event
+    // from an old socket must not touch the current connection's timers or state.
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.reconnectDelay = RECONNECT_MIN_MS;
-      this.update({ state: 'open', lastError: null });
+      // lastError is kept until WELCOME: a PROTOCOL_MISMATCH would otherwise flash away on every reconnect attempt.
+      this.update({ state: 'open' });
+      clearInterval(this.pingTimer);
       ws.send(encodeHello('mcstudio-web'));
       this.sendPing();
       this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
@@ -204,7 +211,7 @@ export class BridgeClient {
     };
 
     ws.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
-      if (typeof event.data === 'string') return;
+      if (this.ws !== ws || typeof event.data === 'string') return;
       let packet;
       try {
         packet = decodeS2C(event.data);
@@ -214,7 +221,7 @@ export class BridgeClient {
       }
       switch (packet.type) {
         case 'welcome':
-          this.update({ welcome: packet });
+          this.update({ welcome: packet, lastError: null });
           break;
         case 'pong':
           this.update({ rttMs: performance.now() - packet.clientTime });
@@ -239,8 +246,8 @@ export class BridgeClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return; // superseded or stopped: its timers were already cleared
       clearInterval(this.pingTimer);
-      if (this.ws !== ws) return; // superseded or stopped
       this.ws = null;
       this.update({ welcome: null, status: null, rttMs: null });
       if (this.stopped) return;

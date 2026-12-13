@@ -4,6 +4,8 @@ import { PROJECT_EXT } from '../project/project';
 interface Props {
   name: string;
   busy: boolean;
+  /** Keys or camera keys changed since the last save / open (a reload would lose them). */
+  unsaved: boolean;
   message: { ok: boolean; text: string } | null;
   onName: (name: string) => void;
   onSave: () => void;
@@ -11,7 +13,7 @@ interface Props {
 }
 
 /** Save / open a .mcstudio project (models + bone timeline + camera track). */
-export function ProjectBar({ name, busy, message, onName, onSave, onOpen }: Props) {
+export function ProjectBar({ name, busy, unsaved, message, onName, onSave, onOpen }: Props) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="project-bar" data-testid="project-bar">
@@ -25,6 +27,11 @@ export function ProjectBar({ name, busy, message, onName, onSave, onOpen }: Prop
       <button type="button" data-testid="project-save" disabled={busy} onClick={onSave}>
         💾 저장 ({PROJECT_EXT})
       </button>
+      {unsaved && (
+        <span className="small warning-text" data-testid="project-unsaved" title="새로고침하거나 탭을 닫으면 사라집니다">
+          ● 저장 안 됨
+        </span>
+      )}
       <button type="button" data-testid="project-open" disabled={busy} onClick={() => input.current?.click()}>
         📂 불러오기
       </button>

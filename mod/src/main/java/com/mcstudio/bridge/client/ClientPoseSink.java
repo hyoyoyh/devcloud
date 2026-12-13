@@ -40,6 +40,11 @@ final class ClientPoseSink implements PoseSink {
         }
     }
 
+    @Override
+    public void onDashboardHello() {
+        registry.clearSeqs();
+    }
+
     /** Parses on the Netty thread (no GL here); textures are uploaded later by the render thread. */
     @Override
     public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
@@ -53,6 +58,9 @@ final class ClientPoseSink implements PoseSink {
             return new S2CPacket.ModelStatus(id, true, "");
         } catch (BbModelException e) {
             return new S2CPacket.ModelStatus(id, false, e.getMessage());
+        } catch (RuntimeException e) {
+            // e.g. baking an unexpected cube; reported to the dashboard like a parse error instead of failing the packet
+            return new S2CPacket.ModelStatus(id, false, "invalid .bbmodel: " + e);
         }
     }
 
