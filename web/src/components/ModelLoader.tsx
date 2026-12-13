@@ -12,7 +12,7 @@ interface Props {
   onApply: () => void;
 }
 
-/** Drop target + file picker for .bbmodel, with the upload result reported by the mod. */
+/** Compact .bbmodel drop target + file picker + upload status. */
 export function ModelLoader({ file, error, uploadStatus, connected, onFile, onApply }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const { dragging, handlers } = useFileDrop(onFile);
@@ -20,43 +20,41 @@ export function ModelLoader({ file, error, uploadStatus, connected, onFile, onAp
 
   return (
     <div className={`dropzone${dragging ? ' dragging' : ''}`} {...handlers} data-testid="dropzone">
-      <p>
-        <strong>.bbmodel</strong> 파일을 이 영역이나 뷰포트에 드롭
-      </p>
+      <div className="dropzone-row">
+        <button type="button" className="btn flex-1" onClick={() => input.current?.click()}>
+          .bbmodel / .bobj 열기
+        </button>
+        {file && (
+          <button type="button" className="btn btn-accent" disabled={!connected} onClick={onApply} title="선택 대상에 적용">
+            적용
+          </button>
+        )}
+      </div>
       <input
         ref={input}
         type="file"
-        accept=".bbmodel"
+        accept=".bbmodel,.bobj"
         hidden
         data-testid="file-input"
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) onFile(f);
-          e.target.value = ''; // allow re-selecting the same file after editing it in Blockbench
+          e.target.value = '';
         }}
       />
-      <button type="button" onClick={() => input.current?.click()}>
-        파일 선택
-      </button>
       {error && (
-        <p className="error" role="alert">
+        <div className="error compact-msg" role="alert">
           {error}
-        </p>
+        </div>
       )}
       {file && (
-        <p className="muted small">
-          <code>bbmodel:{file.id}</code> · {file.fileName} · {(file.data.length / 1024).toFixed(1)} KiB
-          <br />
-          {!connected && '모드에 연결되면 업로드됩니다.'}
-          {connected && !status && '업로드 중…'}
-          {status?.ok && '✓ 모드에 등록됨'}
-          {status && !status.ok && <span className="error">모드가 거부함: {status.message}</span>}
-        </p>
-      )}
-      {file && (
-        <button type="button" disabled={!connected} onClick={onApply}>
-          선택한 대상에 적용
-        </button>
+        <div className="compact-msg muted">
+          <span className="mono">{file.id}</span> · {(file.data.length / 1024).toFixed(0)}K ·{' '}
+          {!connected && '대기'}
+          {connected && !status && '업로드 중'}
+          {status?.ok && <span className="tone-good">등록됨</span>}
+          {status && !status.ok && <span className="error">{status.message}</span>}
+        </div>
       )}
     </div>
   );

@@ -2,6 +2,7 @@
   "entity.mcstudio_bridge.studio_actor": "스튜디오 액터",
   "key.categories.mcstudio_bridge": "MC-Studio Bridge",
   "key.mcstudio_bridge.camera_snapshot": "대시보드에 카메라 키 보내기",
+  "key.mcstudio_bridge.replay_record": "리플레이 녹화 시작/종료 (F7)",
   "message.mcstudio_bridge.camera_snapshot": "카메라 키 전송 (%s, FOV %s)",
   "message.mcstudio_bridge.no_dashboard": "MC-Studio 대시보드가 연결되어 있지 않습니다"
 }

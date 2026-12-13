@@ -59,7 +59,7 @@ public final class ClientBridge {
         String modVersion = ModList.get().getModContainerById(McStudioBridge.MODID)
                 .map(c -> c.getModInfo().getVersion().toString()).orElse("dev");
         server = new BridgeServer("127.0.0.1", Protocol.DEFAULT_PORT, STATE,
-                new ClientPoseSink(REGISTRY, MODELS, TARGETS), modVersion, "client");
+                new ClientPoseSink(REGISTRY, MODELS, TARGETS, STATE), modVersion, "client");
         // start() only schedules the bind on Netty's boss thread; the setup thread is not blocked.
         server.start().exceptionally(e -> {
             LOGGER.error("MC-Studio Bridge is disabled: could not open port {}. Is another instance running?",

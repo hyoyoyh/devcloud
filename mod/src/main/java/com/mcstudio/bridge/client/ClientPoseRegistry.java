@@ -4,6 +4,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.mcstudio.bridge.pose.ActorProps;
+import com.mcstudio.bridge.pose.ActorTransform;
 import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.pose.ModelIds;
 import com.mcstudio.bridge.pose.PoseState;
@@ -25,6 +27,15 @@ public final class ClientPoseRegistry {
 
     public void setModel(UUID uuid, String modelId) {
         poses.compute(uuid, (id, cur) -> cur == null ? PoseState.initial(modelId) : cur.withModel(modelId));
+    }
+
+    public void setProps(UUID uuid, ActorProps props) {
+        poses.compute(uuid, (id, cur) -> (cur == null ? PoseState.initial(ModelIds.PLAYER) : cur).withProps(props));
+    }
+
+    public void setTransform(UUID uuid, ActorTransform transform) {
+        poses.compute(uuid,
+                (id, cur) -> (cur == null ? PoseState.initial(ModelIds.PLAYER) : cur).withTransform(transform));
     }
 
     public void reset(UUID uuid) {

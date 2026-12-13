@@ -2,7 +2,12 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { buildSkeleton, disposeMaterials, loadMaterials, type BoneNode, type Skeleton } from '../bbmodel/skeleton';
+import {
+  convertHumanoidPoseMap,
+  isHumanoidFallbackModel,
+  PLAYER_MODEL_SCALE,
+} from '../bbmodel/humanoidModel';
+import { buildSkeleton, disposeMaterials, loadMaterials, PIXEL, type BoneNode, type Skeleton } from '../bbmodel/skeleton';
 import type { BbModel } from '../bbmodel/types';
 import type { PoseMap } from '../hooks/usePoseLoop';
 import { BONE_NAME, IDENTITY_BONE } from '../protocol/packets';
@@ -18,8 +23,10 @@ interface Props {
   /** Latest pose, read every animation frame so slider moves show up without waiting for React. */
   pose: RefObject<PoseMap>;
   selectedBone: string | null;
-  /** Rotation gizmo on the selected bone; off while a generator (playback, sine test) drives the pose. */
+  /** Gizmo on the selected bone; off while a generator (playback, sine test) drives the pose. */
   gizmoEnabled: boolean;
+  /** TransformControls mode when IK is off. */
+  gizmoMode?: 'rotate' | 'translate';
   /**
    * Active IK chain [root-most rotated bone, …, effector]; null when IK is off. The effector's pivot follows a
    * translate gizmo, and the solved rotations are reported through onIkSolve (the rotation gizmo is off then).
@@ -30,12 +37,17 @@ interface Props {
   onPick: (bone: string) => void;
   /** The gizmo rotated a bone: new pose rotation in degrees. Called on every pointer move of the drag. */
   onRotate: (bone: string, rx: number, ry: number, rz: number) => void;
+  /** The gizmo translated a bone: new pose offset in model pixels. */
+  onTranslate?: (bone: string, px: number, py: number, pz: number) => void;
+  /** Right-click raycasted world coordinate on ground plane (y=0) for "Add a model here". */
+  onContextMenuWorldPos?: (clientX: number, clientY: number, worldPos: [number, number, number]) => void;
 }
 
 interface Api {
   setModel(model: BbModel | null): void;
   setSelected(bone: string | null): void;
   setGizmoEnabled(on: boolean): void;
+  setGizmoMode(mode: 'rotate' | 'translate'): void;
   setIkChain(names: string[] | null): void;
 }
 
@@ -43,13 +55,26 @@ interface Api {
  * Three.js viewport. Scene units are blocks, Y up; the model's front (north, -Z) faces the default camera.
  * The pose is applied with the same matrices as the mod's renderer (see bbmodel/skeleton.ts).
  */
-export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gizmoEnabled, ikChain, onIkSolve, onPick, onRotate }: Props) {
+export function ModelViewer({
+  model,
+  camera: cameraState,
+  pose,
+  selectedBone,
+  gizmoEnabled,
+  gizmoMode = 'rotate',
+  ikChain,
+  onIkSolve,
+  onPick,
+  onRotate,
+  onTranslate,
+  onContextMenuWorldPos,
+}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   // Read by the long-lived Three.js listeners below; keeps the scene from being rebuilt when handlers change.
-  const callbacks = useRef({ onPick, onRotate, onIkSolve });
-  callbacks.current = { onPick, onRotate, onIkSolve };
+  const callbacks = useRef({ onPick, onRotate, onTranslate, onIkSolve, onContextMenuWorldPos });
+  callbacks.current = { onPick, onRotate, onTranslate, onIkSolve, onContextMenuWorldPos };
 
   useEffect(() => {
     const el = host.current;
@@ -65,12 +90,12 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     el.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x1a1a19);
+    scene.background = new THREE.Color(0x0c0e11);
     scene.add(new THREE.AmbientLight(0xffffff, 2.4));
     const sun = new THREE.DirectionalLight(0xffffff, 1.4);
     sun.position.set(-2, 4, -3);
     scene.add(sun);
-    scene.add(new THREE.GridHelper(4, 16, 0x555550, 0x33332f));
+    scene.add(new THREE.GridHelper(4, 16, 0x3b404a, 0x22262e));
     const axes = new THREE.AxesHelper(0.6); // X red (east), Y green (up), Z blue (south)
     axes.position.set(-2, 0, -2);
     scene.add(axes);
@@ -97,7 +122,9 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     const gizmoHelper = gizmo.getHelper();
     scene.add(gizmoHelper);
     let dragging = false;
+    let currentGizmoMode: 'rotate' | 'translate' = 'rotate';
     const dragQuaternion = new THREE.Quaternion(); // pose is applied from React state, which lags a pointer move
+    const dragPosition = new THREE.Vector3();
     // IK target: an invisible object that follows the effector's pivot until the user drags it.
     const ikTarget = new THREE.Object3D();
     scene.add(ikTarget);
@@ -143,6 +170,10 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     };
     gizmo.addEventListener('dragging-changed', (e) => {
       dragging = Boolean((e as unknown as { value: boolean }).value);
+      if (dragging && gizmo.object) {
+        dragQuaternion.copy(gizmo.object.quaternion);
+        dragPosition.copy(gizmo.object.position);
+      }
       syncOrbit();
     });
     const solve = () => {
@@ -185,6 +216,7 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     };
 
     let skeleton: Skeleton | null = null;
+    let isHumanoidModel = false;
     let materials: THREE.Material[] = [];
     let selected: string | null = null;
     let gizmoOn = true;
@@ -200,10 +232,21 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     gizmo.addEventListener('objectChange', () => {
       const node = skeleton?.bones.find((b) => b.object === gizmo.object);
       if (!node) return;
-      dragQuaternion.copy(node.object.quaternion);
-      const cur = pose.current?.[node.name] ?? IDENTITY_BONE;
-      const [rx, ry, rz] = poseEulerFromQuaternion(node.restQuaternion, node.object.quaternion, [cur.rx, cur.ry, cur.rz]);
-      callbacks.current.onRotate(node.name, rx, ry, rz);
+      if (currentGizmoMode === 'translate') {
+        dragPosition.copy(node.object.position);
+        const sx = node.object.position.x - node.restPosition.x;
+        const sy = node.object.position.y - node.restPosition.y;
+        const sz = node.object.position.z - node.restPosition.z;
+        callbacks.current.onTranslate?.(node.name, isHumanoidModel ? -sx : sx, sy, sz);
+      } else {
+        dragQuaternion.copy(node.object.quaternion);
+        const cur = pose.current?.[node.name] ?? IDENTITY_BONE;
+        const refEuler: [number, number, number] = isHumanoidModel
+          ? [-cur.rx, -cur.ry, cur.rz]
+          : [cur.rx, cur.ry, cur.rz];
+        const [rx, ry, rz] = poseEulerFromQuaternion(node.restQuaternion, node.object.quaternion, refEuler);
+        callbacks.current.onRotate(node.name, isHumanoidModel ? -rx : rx, isHumanoidModel ? -ry : ry, rz);
+      }
     });
 
     // Click (not drag) on a mesh selects its bone. Presses that grab the gizmo or orbit the camera are ignored.
@@ -256,9 +299,11 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     api.current = {
       setModel(next) {
         clearModel();
+        isHumanoidModel = isHumanoidFallbackModel(next);
         if (!next) return;
         materials = loadMaterials(next);
         skeleton = buildSkeleton(next, materials);
+        if (isHumanoidModel) skeleton.object.scale.setScalar(PIXEL * PLAYER_MODEL_SCALE);
         scene.add(skeleton.object);
         attachMarker();
       },
@@ -269,6 +314,11 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
       setGizmoEnabled(on) {
         gizmoOn = on;
         attachMarker();
+      },
+      setGizmoMode(mode) {
+        currentGizmoMode = mode;
+        gizmo.setMode(mode);
+        gizmo.setSpace('local');
       },
       setIkChain(names) {
         const nodes = (names ?? []).map((n) => skeleton?.bones.find((b) => b.name === n));
@@ -344,8 +394,14 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     let frame = 0;
     const tick = () => {
       frame = requestAnimationFrame(tick);
-      skeleton?.applyPose(pose.current ?? {});
-      if (dragging && gizmo.object) gizmo.object.quaternion.copy(dragQuaternion);
+      if (skeleton) {
+        const currentPose = pose.current ?? {};
+        skeleton.applyPose(isHumanoidModel ? convertHumanoidPoseMap(currentPose) : currentPose);
+      }
+      if (dragging && gizmo.object) {
+        if (currentGizmoMode === 'translate') gizmo.object.position.copy(dragPosition);
+        else gizmo.object.quaternion.copy(dragQuaternion);
+      }
       if (ikDragging || poleDragging) for (const [object, q] of ikQuaternions) object.quaternion.copy(q);
       else if (chainNodes.length >= 2) {
         skeleton?.object.updateMatrixWorld(true);
@@ -364,12 +420,34 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
     };
     frame = requestAnimationFrame(tick);
 
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const ctxRaycaster = new THREE.Raycaster();
+    const onContextMenu = (e: MouseEvent) => {
+      if (!callbacks.current.onContextMenuWorldPos) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+        -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+      );
+      ctxRaycaster.setFromCamera(ndc, camera);
+      const hit = new THREE.Vector3();
+      const ok = ctxRaycaster.ray.intersectPlane(groundPlane, hit);
+      const pos: [number, number, number] = ok
+        ? [Number(hit.x.toFixed(2)), 0, Number(hit.z.toFixed(2))]
+        : [0, 0, 0];
+      callbacks.current.onContextMenuWorldPos(e.clientX, e.clientY, pos);
+    };
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
+
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
       clearModel();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       scene.remove(gizmoHelper, ikHelper, ikTarget, poleHelper, poleMesh, poleLine, cameraOverlay.group);
       cameraOverlay.dispose();
       poleMesh.geometry.dispose();
@@ -391,12 +469,13 @@ export function ModelViewer({ model, camera: cameraState, pose, selectedBone, gi
   useEffect(() => api.current?.setSelected(selectedBone), [selectedBone, model]);
   const ikKey = ikChain?.join('>') ?? '';
   useEffect(() => api.current?.setGizmoEnabled(gizmoEnabled), [gizmoEnabled, model]);
+  useEffect(() => api.current?.setGizmoMode(gizmoMode), [gizmoMode, model]);
   useEffect(() => api.current?.setIkChain(ikKey ? ikKey.split('>') : null), [ikKey, model]);
 
   return (
     <div className="viewer" ref={host} data-testid="viewer">
       {failure && <p className="viewer-msg">{failure}</p>}
-      {!failure && !model && <p className="viewer-msg">.bbmodel 파일을 여기에 드롭하세요</p>}
+      {!failure && !model && <p className="viewer-msg">.bbmodel / .mcstudio 드롭</p>}
     </div>
   );
 }

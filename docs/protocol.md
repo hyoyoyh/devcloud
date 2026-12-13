@@ -1,4 +1,4 @@
-# MC-Studio Bridge 프로토콜 v4
+# MC-Studio Bridge 프로토콜 v5
 
 웹 대시보드(`/web`)와 모드(`/mod`, **싱글플레이 클라이언트 전용**) 사이의 바이너리 프로토콜 정본입니다.
 코드 상수는 `mod/.../protocol/Protocol.java`와 `web/src/protocol/packets.ts`에 있습니다.
@@ -32,7 +32,6 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 - 서버는 **127.0.0.1에만 바인딩**합니다.
 - 브라우저 `Origin` 헤더가 있으면 `localhost` / `127.0.0.1` / `[::1]` / `null` / `file://`만 허용하고, 나머지는 403으로 거부합니다.
 - **Binary 프레임 1개 = 패킷 1개.** Text 프레임은 `ERROR(4)`로 응답합니다. `TCP_NODELAY`를 켭니다.
-- S2C `VIDEO_FRAME`(JPEG, 보통 20~60 KiB)은 `CAMERA_STREAM`으로 구독한 연결에만 갑니다. 연결의 송신 버퍼가 1 MiB를 넘으면 그 연결은 프레임을 건너뜁니다(latest-wins).
 - 프레임 크기: **`UPLOAD_MODEL`만 최대 16 MiB**, 그 밖의 패킷은 64 KiB입니다. 64 KiB를 넘는 다른 패킷은 `ERROR(2)`로 거부합니다. 핸드셰이크(HTTP)도 64 KiB입니다.
 
 ## 공통 규칙
@@ -40,16 +39,19 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 - 페이로드는 **MessagePack 배열** `[type, ...fields]`입니다.
 - **디코더는 관대하게 동작합니다.** 숫자 필드는 MessagePack 정수/실수 포맷을 모두 받고, 배열 끝에 붙은 추가 필드는 무시합니다(뒤에 추가하는 것은 하위 호환).
 - 필드를 삭제하거나 순서·의미를 바꾸면 `Protocol.VERSION`을 올려야 합니다.
-  - v3 → v4에서 올린 이유: 웹이 카메라 스트림(`CAMERA_STREAM`/`SET_VIRTUAL_CAMERA`)과 F9 스냅샷을 쓰므로, 구형 모드와는 연결 시 버전 불일치로 알려 주기 위해서입니다. 기존 패킷의 바이트는 STATUS 끝에 `anchor`가 붙은 것 말고는 같습니다.
+  - v4 → v5에서 올린 이유: 멀티 액터 동시 제어를 위해 `Target`을 다형 타겟(정수 매핑 ID `>= 2` + UUID 문자열)으로 확장하고, `DESPAWN_ACTOR`(`0x1E`)·`SET_ACTOR_TRANSFORM`(`0x1F`)·`ACTOR_SPAWNED`(`0x94`)·`STATUS.actors`를 추가했습니다.
+  - v3 → v4에서 올린 이유: 가상 카메라 스트리밍(`CAMERA_STREAM`, `SET_VIRTUAL_CAMERA`, `VIDEO_FRAME`, `CAMERA_SNAPSHOT`)과 `STATUS.anchor`가 추가되어 구형 모드/웹과의 버전 불일치를 연결 시점에 명확히 알리기 위해서입니다.
   - v2 → v3에서 올린 이유: 웹이 `UPLOAD_MODEL`을 필수로 쓰므로, 구형 모드가 조용히 `UNKNOWN_PACKET`을 내는 대신 연결 시 버전 불일치로 알려 주기 위해서입니다. 기존 패킷의 바이트는 바뀌지 않았습니다.
   - v1 → v2에서 올린 이유: target `0`의 의미가 "갑옷 거치대"에서 "선택된 엔티티"로 바뀌었습니다.
 
-### Target
+### Target (v5 다형 타겟)
 
-| 값 | 의미 |
+| 와이어 타입 / 값 | 의미 |
 |---|---|
-| `0` SELECTED | `/mcsb select`로 고른 생물, 또는 `/mcsb actor spawn`으로 마지막에 만든 액터 |
-| `1` PLAYER | 로컬 플레이어 (`Minecraft.getUser().getProfileId()`). 3인칭(F5)에서 보입니다 |
+| `uint 0` SELECTED | `/mcsb select`로 고른 생물, 또는 마지막으로 스폰한 액터 (미선택 시 로컬 플레이어 폴백) |
+| `uint 1` PLAYER | 로컬 플레이어 (`Minecraft.getUser().getProfileId()`). 3인칭(F5)에서 보입니다 |
+| `uint >= 2` Actor Slot ID | 모드가 액터별(`StudioActorEntity`)로 발급하는 정수 매핑 ID (`2..127`은 MessagePack 1바이트) |
+| `str` (36자 UUID) | 엔티티 UUID 직접 지정 (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) |
 
 ### 본 트랜스폼
 
@@ -83,8 +85,13 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 | `0x12` | SET_MODEL | `[0x12, target, modelId:str]` | 형식이 틀리면 `ERROR(2)` |
 | `0x13` | RESET_POSE | `[0x13, target]` | 모든 본 트랜스폼을 지움. 모델은 유지 |
 | `0x14` | UPLOAD_MODEL | `[0x14, modelId:str, data:bin]` | `.bbmodel` 파일 원본(UTF-8 JSON, 텍스처 Base64 내장)을 `bbmodel:<modelId>`로 등록. `modelId`는 `[A-Za-z0-9_-]{1,64}`, `data`는 최대 16 MiB. 모드가 자기 파서로 해석해 `ClientModelRegistry`에 넣고 `MODEL_STATUS`로 답함. 같은 id로 다시 올리면 교체(텍스처 재업로드). 최대 32개. 형식 오류는 `ERROR(2)` |
-| `0x15` | CAMERA_STREAM | `[0x15, enabled:bool]` | 이 연결이 `VIDEO_FRAME`을 받을지. 연결마다 따로이며, 웹은 재연결할 때 다시 보냄. 구독자가 0이면 모드는 캡처 자원(FBO/PBO)을 3초 뒤 해제 |
-| `0x16` | SET_VIRTUAL_CAMERA | `[0x16, active:bool, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32]` | 웹 타임라인이 샘플링한 지금 이 순간의 가상 카메라(최대 60Hz, 변할 때만). `active=false`면 `[0x16, false]`만 보내며 스트림은 플레이어 시점 미러. 마지막 대시보드가 끊기면 모드가 자동으로 끔. `fov`가 1~170 밖이거나 좌표가 유한하지 않으면 `ERROR(2)` |
+| `0x15` | CAMERA_STREAM | `[0x15, enabled:bool]` | v4: 이 연결의 가상 카메라 영상 구독 여부. 구독자가 0이면 모드의 FBO·PBO가 해제됨 |
+| `0x16` | SET_VIRTUAL_CAMERA | `[0x16, active:bool, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32, overrideActive?:bool]` | v4+: 웹 타임라인에서 샘플링한 현재 가상 카메라 포즈(최대 60Hz). `active=false`면 `[0x16, false]`(3바이트)만 보내며 스트림이 플레이어 시점 미러로 전환됨. `fov`는 1~170° |
+| `0x1B` | SPAWN_ACTOR | `[0x1B, modelId:str, hasPos:bool, x?:f64, y?:f64, z?:f64, yaw?:f32, clientActorId?:str]` | v5 확장: `hasPos=false`면 플레이어 시선 레이캐스트(최대 32블록) 바닥 스냅 스폰, `hasPos=true`면 지정 월드 좌표 스폰. 스폰 직후 `ACTOR_SPAWNED`로 `clientActorId`와 UUID/슬롯 ID를 회신 |
+| `0x1C` | SET_GIZMO_STATE | `[0x1C, visible:bool, selectedBone:str, hoveredBone:str, mode:uint, activeAxis:str, showAllBones:bool, target?:Target]` | v5 확장: 선택 액터의 인게임 PoseStack 본 와이어프레임/기즈모 상태 |
+| `0x1D` | SET_ACTOR_PROPS | `[0x1D, target, textureId:str, visible:bool, colorArgb:u32, lighting:int, actionClip:str]` | BBS 런타임 속성 트랙 동기화 (`lighting`: `-1` 또는 `0..15`) |
+| `0x1E` | DESPAWN_ACTOR | `[0x1E, target]` | v5: 대상 `StudioActorEntity`를 내장 서버에서 즉시 `discard()`하고 포즈·슬롯 매핑 정리 (로컬 플레이어 보호) |
+| `0x1F` | SET_ACTOR_TRANSFORM | `[0x1F, target, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, bodyYaw:f32, scaleX:f32, scaleY:f32, scaleZ:f32]` | v5: 액터 월드 위치/회전(`StudioActorEntity` 이동) 및 렌더 `PoseStack` 비균일 스케일(`0.01..100`) 동기화 |
 
 > **`UPDATE_BONE_POSE`** 는 `SET_BONES`(`0x11`)의 다른 이름입니다. 부분 업데이트·60Hz·float32 고정 레이아웃이 이미 이 패킷이므로 별도 패킷을 만들지 않았습니다.
 > 웹은 한 번에 64개를 넘는 본을 여러 패킷으로 나눠 보냅니다.
@@ -129,57 +136,50 @@ CA 3F 80 00 00  CA 3F 80 00 00  CA 3F 80 00 00
 SET_HEAD_ROT (seq=8000, target=0, 45/−90/0):
 `96 10 CE 00 00 1F 40 00 CA 42 34 00 00 CA C2 B4 00 00 CA 00 00 00 00`
 
+### 카메라 패킷 골든 벡터 (v4)
+
+- `CAMERA_STREAM(true)`: `92 15 C3` / `CAMERA_STREAM(false)`: `92 15 C2`
+- `SET_VIRTUAL_CAMERA(off)`: `92 16 C2`
+- `SET_VIRTUAL_CAMERA(active, x=1.5, y=64, z=-2.25, yaw=90, pitch=-15, roll=0, fov=70)` (50바이트 고정, 위치 float64 / 각도·FOV float32):
+  ```
+  99 16 C3
+  CB 3F F8 00 00 00 00 00 00  CB 40 50 00 00 00 00 00 00  CB C0 02 00 00 00 00 00 00
+  CA 42 B4 00 00  CA C1 70 00 00  CA 00 00 00 00  CA 42 8C 00 00
+  ```
+
+### 멀티 액터 패킷 골든 벡터 (v5)
+
+- `DESPAWN_ACTOR(slot=2)`: `92 1E 02`
+- `SET_ACTOR_TRANSFORM(slot=2, x=1.5, y=64, z=-2.25, yaw=90, pitch=-15, bodyYaw=45, sx=1, sy=2, sz=0.5)`:
+  ```
+  9B 1F 02
+  CB 3F F8 00 00 00 00 00 00  CB 40 50 00 00 00 00 00 00  CB C0 02 00 00 00 00 00 00
+  CA 42 B4 00 00  CA C1 70 00 00  CA 42 34 00 00
+  CA 3F 80 00 00  CA 40 00 00 00  CA 3F 00 00 00
+  ```
+
 ## S2C (Mod → Web)
 
 | ID | 이름 | 구조 | 비고 |
 |---|---|---|---|
 | `0x81` | WELCOME | `[0x81, protoVer:uint, modVer:str, side:str]` | side: `client` / `standalone` |
 | `0x82` | PONG | `[0x82, t:float64]` | PING의 `t`를 그대로 돌려줌 |
-| `0x90` | STATUS | `[0x90, lastSeq:uint32, rxHz:uint16, applyHz:uint16, targetFound:bool, targetDesc:str, anchor]` | 10Hz로 브로드캐스트. `targetDesc`는 v2, `anchor`는 v4에서 뒤에 추가. `anchor`는 `nil` 또는 `[x:f64, y:f64, z:f64, bodyYaw:f32]`(선택된 엔티티의 월드 위치와 몸 방향) |
+| `0x90` | STATUS | `[0x90, lastSeq:uint32, rxHz:uint16, applyHz:uint16, targetFound:bool, targetDesc:str, anchor:nil\|[x:f64,y:f64,z:f64,bodyYaw:f32], actors?:[[uuid,actorId,x,y,z,yaw,pitch,bodyYaw,name]...]]` | 10Hz 브로드캐스트. `targetDesc`(v2), `anchor`(v4), `actors`(v5) 후미 확장 |
 | `0x91` | MODEL_STATUS | `[0x91, modelId:str, ok:bool, message:str]` | `UPLOAD_MODEL`의 결과. `ok=false`면 `message`가 파싱 오류(또는 "too many uploaded models", "too many model uploads in progress") |
-| `0x92` | VIDEO_FRAME | `[0x92, frameId:uint32, width:uint16, height:uint16, mode:uint8, jpeg:bin]` | 640×360, 24fps, JPEG 품질 75%. 구독한 연결에만. `mode`는 아래 표 |
-| `0x93` | CAMERA_SNAPSHOT | `[0x93, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32]` | 게임에서 F9를 누른 순간의 메인 카메라(3인칭이면 3인칭 카메라). 모든 연결에 브로드캐스트. 웹은 플레이헤드 프레임에 카메라 키로 넣음 |
+| `0x92` | VIDEO_FRAME | `[0x92, frameId:uint32, width:uint16, height:uint16, mode:uint8, jpeg:bin]` | v4: 640×360, 24fps, JPEG 75%. `CAMERA_STREAM(true)` 구독 연결에만 전송. `mode`: `0` WORLD, `1` MIRROR, `2` MIRROR_SHADER(Iris), `3` MIRROR_FABULOUS, `4` MIRROR_FALLBACK |
+| `0x93` | CAMERA_SNAPSHOT | `[0x93, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32]` | v4: 인게임에서 F9를 누른 순간의 메인 카메라 좌표·회전·FOV |
+| `0x94` | ACTOR_SPAWNED | `[0x94, clientActorId:str, uuid:str, actorId:uint32, x:f64, y:f64, z:f64, bodyYaw:f32, name:str]` | v5: `StudioActorEntity` 스폰 직후 웹 액터 ID·UUID·슬롯 ID·스냅 좌표 회신 |
 | `0xFF` | ERROR | `[0xFF, code:uint16, msg:str]` | |
 
 - `rxHz`: 직전 1초 동안 받은 SET_BONES/SET_HEAD_ROT 개수
 - `applyHz`: 직전 1초 동안 **더 새로운 seq가 화면에 그려진** 횟수(대시보드 대상 엔티티 기준). 대상이 화면에 없으면 0이고, 렌더 FPS를 넘을 수 없습니다.
-- `targetFound` / `targetDesc`: 선택된 엔티티가 현재 클라이언트 월드에 로드되어 있는지, 그리고 그 이름
+- `targetFound` / `targetDesc` / `anchor`: 선택된 엔티티가 현재 클라이언트 월드에 로드되어 있는지, 그 이름, 그리고 월드 위치·`bodyYaw`(웹 3D 카메라 경로 기준점)
 
-예시 `STATUS(42, 60, 59, true, "", nil)`: `97 CC 90 2A 3C 3B C3 A0 C0` (v3 모드의 6개짜리 STATUS도 웹이 그대로 읽음)
-
-## 카메라 (v4)
-
-설계와 렌더 파이프라인 Hook 위치는 [`phase4-camera.md`](phase4-camera.md)에 있습니다.
-
-**카메라 포즈:** 마인크래프트 월드 좌표(블록, float64), 각도는 도이며 바닐라 `Camera`와 같은 정의입니다.
-`yaw` 0 = 남쪽(+Z), 90 = 서쪽(−X), `pitch` + = 아래, `roll`은 시선 축 회전, `fov`는 수직 화각(1~170).
-키프레임·베지어 경로·보간은 모두 웹에서 계산하고, 모드는 `SET_VIRTUAL_CAMERA`로 받은 값 하나로만 그립니다.
-
-**VIDEO_FRAME `mode`**
-
-| 값 | 의미 |
-|---|---|
-| `0` WORLD | 가상 카메라 시점으로 월드를 오프스크린 FBO에 따로 렌더 |
-| `1` MIRROR | 가상 카메라 꺼짐: 플레이어 화면(월드만, 손·GUI 제외)을 16:9로 잘라 축소 |
-| `2` MIRROR_SHADER | Iris 셰이더팩 사용 중이라 두 번째 월드 렌더 대신 미러 |
-| `3` MIRROR_FABULOUS | 그래픽 "Fabulous"라 미러 (반투명 합성이 원래 메인 타깃에 됨) |
-| `4` MIRROR_FALLBACK | 이번 세션에 가상 렌더가 예외로 실패해서 미러 (게임 로그 확인) |
-
-**골든 벡터** (`PacketCodecTest`와 `packets.test.ts`가 같은 바이트를 검사). 포즈 (1.5, 64, −2.25, yaw 90, pitch −15, roll 0, fov 70)를 `P`라 하면
-
-```
-P = CB 3F F8 00 00 00 00 00 00   CB 40 50 00 00 00 00 00 00   CB C0 02 00 00 00 00 00 00
-    CA 42 B4 00 00   CA C1 70 00 00   CA 00 00 00 00   CA 42 8C 00 00
-```
-
-| 패킷 | 바이트 |
-|---|---|
-| CAMERA_STREAM(true) / (false) | `92 15 C3` / `92 15 C2` |
-| SET_VIRTUAL_CAMERA 끔 | `92 16 C2` |
-| SET_VIRTUAL_CAMERA `P` | `99 16 C3` + `P` (50바이트) |
-| CAMERA_SNAPSHOT `P` | `98 CC 93` + `P` |
-| VIDEO_FRAME(7, 640, 360, WORLD, `FF D8 FF D9`) | `96 CC 92 07 CD 02 80 CD 01 68 00 C4 04 FF D8 FF D9` |
-| STATUS(42, 60, 59, true, "", anchor(10.5, 64, −3, 90)) | `97 CC 90 2A 3C 3B C3 A0 94 CB 40 25 00… CB 40 50 00… CB C0 08 00… CA 42 B4 00 00` |
+예시 골든 벡터 (v4):
+- `STATUS(42, 60, 59, true, "", nil)`: `97 CC 90 2A 3C 3B C3 A0 C0`
+- `STATUS(42, 60, 59, true, "", [10.5, 64, -3, 90])`: `97 CC 90 2A 3C 3B C3 A0 94 CB 40 25 00 00 00 00 00 00 CB 40 50 00 00 00 00 00 00 CB C0 08 00 00 00 00 00 00 CA 42 B4 00 00`
+- `VIDEO_FRAME(7, 640, 360, 0, FFD8FFD9)`: `96 CC 92 07 CD 02 80 CD 01 68 00 C4 04 FF D8 FF D9`
+- `CAMERA_SNAPSHOT(1.5, 64, -2.25, 90, -15, 0, 70)`: `98 CC 93 CB 3F F8 00 00 00 00 00 00 CB 40 50 00 00 00 00 00 00 CB C0 02 00 00 00 00 00 00 CA 42 B4 00 00 CA C1 70 00 00 CA 00 00 00 00 CA 42 8C 00 00`
 
 ### ERROR 코드
 

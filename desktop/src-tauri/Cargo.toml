@@ -1,0 +1,28 @@
+[package]
+name = "mcstudio-desktop"
+version = "0.1.0"
+description = "MC-Studio Bridge desktop studio (Tauri v2 + Rust)"
+authors = ["MC-Studio"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "mcstudio_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+futures-util = "0.3"
+notify = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio-tungstenite = "0.26"
+
+[dev-dependencies]
+tempfile = "3"

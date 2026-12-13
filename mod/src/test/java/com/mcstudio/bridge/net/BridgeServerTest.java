@@ -13,6 +13,7 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -290,6 +291,46 @@ class BridgeServerTest {
         client.close();
     }
 
+    @Test
+    void multiActorPacketsAndStatusActorsFlowEndToEnd() throws Exception {
+        TestClient client = TestClient.connect(port, null);
+        client.send(new C2SPacket.Hello(Protocol.VERSION, "multi-actor-test"));
+        assertEquals(new S2CPacket.Welcome(Protocol.VERSION, "test-version", "test"), client.next(S2CPacket.Welcome.class));
+
+        UUID actorB = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+        C2SPacket.SetBones poseA = new C2SPacket.SetBones(1, Target.ofSlot(2),
+                Map.of("right_arm", BoneTransform.rotation(-45f, 0f, 0f)));
+        C2SPacket.SetBones poseB = new C2SPacket.SetBones(2, Target.ofUuid(actorB),
+                Map.of("left_arm", BoneTransform.rotation(45f, 0f, 0f)));
+        C2SPacket.SetActorTransform tfA = new C2SPacket.SetActorTransform(
+                Target.ofSlot(2), 10.5, 64.0, -3.5, 90f, 0f, 90f, 1.25f, 1.25f, 1.25f);
+        C2SPacket.DespawnActor despawnB = new C2SPacket.DespawnActor(Target.ofUuid(actorB));
+
+        client.send(poseA);
+        client.send(poseB);
+        client.send(tfA);
+        client.send(despawnB);
+
+        awaitReceived(3);
+        awaitCondition(() -> state.pollDespawnActor() != null);
+        assertEquals(List.of(poseA, poseB, tfA), received);
+
+        S2CPacket.ActorSpawned spawned = new S2CPacket.ActorSpawned(
+                "actor-2", actorB.toString(), 3, 4.5, 64.0, 2.5, 180f, "Studio Actor");
+        server.broadcast(spawned);
+        assertEquals(spawned, client.next(S2CPacket.ActorSpawned.class));
+
+        S2CPacket.ActorInfo info = new S2CPacket.ActorInfo(
+                actorB.toString(), 3, 4.5, 64.0, 2.5, 180f, 0f, 180f, "Studio Actor");
+        state.setActors(List.of(info));
+        S2CPacket.Status status;
+        do {
+            status = client.next(S2CPacket.Status.class);
+        } while (status.actors().isEmpty());
+        assertEquals(List.of(info), status.actors());
+        client.close();
+    }
+
     private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
@@ -334,6 +375,14 @@ class BridgeServerTest {
     }
 
     @Test
+    void tauriOriginIsAccepted() throws Exception {
+        TestClient client = TestClient.connect(port, "http://tauri.localhost");
+        client.send(new C2SPacket.Hello(Protocol.VERSION, "tauri"));
+        assertInstanceOf(S2CPacket.Welcome.class, client.next(S2CPacket.Welcome.class));
+        client.close();
+    }
+
+    @Test
     void foreignOriginIsRejected() {
         ExecutionException e = assertThrows(ExecutionException.class,
                 () -> TestClient.connect(port, "https://evil.example.com"));
@@ -345,8 +394,12 @@ class BridgeServerTest {
         assertTrue(OriginGuard.isLocalOrigin("http://localhost:5173"));
         assertTrue(OriginGuard.isLocalOrigin("http://127.0.0.1:4173"));
         assertTrue(OriginGuard.isLocalOrigin("http://[::1]:5173"));
+        assertTrue(OriginGuard.isLocalOrigin("http://tauri.localhost"));
+        assertTrue(OriginGuard.isLocalOrigin("https://tauri.localhost"));
+        assertTrue(OriginGuard.isLocalOrigin("tauri://localhost"));
         assertTrue(OriginGuard.isLocalOrigin("null"));
         assertFalse(OriginGuard.isLocalOrigin("https://localhost.evil.com"));
+        assertFalse(OriginGuard.isLocalOrigin("https://tauri.localhost.evil.com"));
         assertFalse(OriginGuard.isLocalOrigin("https://example.com"));
     }
 

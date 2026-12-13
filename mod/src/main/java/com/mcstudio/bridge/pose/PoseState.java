@@ -17,13 +17,31 @@ public record PoseState(
         long blendStartNanos,
         long blendNanos,
         long lastUpdateNanos,
-        long seq) {
+        long seq,
+        ActorProps props,
+        ActorTransform transform) {
 
     /** Gaps longer than this are treated as a new movement and applied without blending. */
     public static final long MAX_BLEND_NANOS = 50_000_000L;
 
+    public PoseState {
+        props = props == null ? ActorProps.DEFAULT : props;
+    }
+
+    public PoseState(
+            String modelId,
+            Map<String, BoneTransform> from,
+            Map<String, BoneTransform> to,
+            long blendStartNanos,
+            long blendNanos,
+            long lastUpdateNanos,
+            long seq,
+            ActorProps props) {
+        this(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, seq, props, null);
+    }
+
     public static PoseState initial(String modelId) {
-        return new PoseState(modelId, Map.of(), Map.of(), 0, 0, 0, 0);
+        return new PoseState(modelId, Map.of(), Map.of(), 0, 0, 0, 0, ActorProps.DEFAULT, null);
     }
 
     /** Merges {@code updates} into the target pose (bones not listed keep their value). */
@@ -33,20 +51,31 @@ public record PoseState(
         long sinceLast = nowNanos - lastUpdateNanos;
         boolean blend = lastUpdateNanos != 0 && sinceLast > 0 && sinceLast <= MAX_BLEND_NANOS;
         Map<String, BoneTransform> start = blend ? sample(nowNanos) : Map.copyOf(target);
-        return new PoseState(modelId, start, Map.copyOf(target), nowNanos, blend ? sinceLast : 0, nowNanos, seq);
+        return new PoseState(modelId, start, Map.copyOf(target), nowNanos, blend ? sinceLast : 0, nowNanos, seq,
+                props, transform);
     }
 
     public PoseState withModel(String newModelId) {
-        return new PoseState(newModelId, to, to, 0, 0, lastUpdateNanos, seq);
+        return new PoseState(newModelId, to, to, 0, 0, lastUpdateNanos, seq, props, transform);
+    }
+
+    public PoseState withProps(ActorProps newProps) {
+        return new PoseState(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, seq,
+                newProps == null ? ActorProps.DEFAULT : newProps, transform);
+    }
+
+    public PoseState withTransform(ActorTransform newTransform) {
+        return new PoseState(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, seq, props,
+                newTransform);
     }
 
     /** Same pose, different seq: {@code 0} means "not from the current dashboard session" (not counted as applied). */
     public PoseState withSeq(long newSeq) {
-        return new PoseState(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, newSeq);
+        return new PoseState(modelId, from, to, blendStartNanos, blendNanos, lastUpdateNanos, newSeq, props, transform);
     }
 
     public PoseState reset() {
-        return new PoseState(modelId, Map.of(), Map.of(), 0, 0, 0, seq);
+        return new PoseState(modelId, Map.of(), Map.of(), 0, 0, 0, seq, props, transform);
     }
 
     /** Bone transforms to display at {@code nowNanos}. */

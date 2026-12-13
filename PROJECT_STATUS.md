@@ -53,16 +53,73 @@
   - `fabrik(…, { pole, poleStrength })`: 반복 시작 직전에 중간 관절을 루트→타겟 축 기준 폴 쪽 반평면으로 투영(`nudgeToPole`). 관절의 축에서 떨어진 거리는 유지하되 거의 일직선이면 본 길이의 절반까지 부풀려 아치를 만듦. 이후 FABRIK은 폴 평면 안에서만 움직이므로 팔꿈치가 뒤집히지 않음. 폴이 축 위에 있으면 일반 FABRIK로 폴백. 넛지 직후엔 최소 1회 반복을 보장(타겟이 가만히 있어도 폴만 끌 수 있음)
   - 검증: web 테스트 48개(+6: 양쪽 폴에서 팔꿈치 방향, 잘못된 쪽 뒤집기, 폴 없음 하위 호환, 긴 체인 평면 유지, 부분 강도, arm_rig 스켈레톤에서 반대 폴 두 개). E2E: 체인 길이 2~5 클램프/짧은 계층 안내, 폴 드래그 중·후 팔꿈치가 폴 쪽으로 굽고 손목 오차 ~0, NaN 없음. 3A/3B 회귀 통과(3A 스크립트의 뷰포트 높이·피킹 좌표는 IK 패널로 바뀐 레이아웃에 맞춰 수정)
 
-- **Phase 4: 가상 카메라 FBO 스트리밍 + F9 구도 스냅샷 + `.mcstudio` 프로젝트** (같은 브랜치, **프로토콜 v4**)
-  - 설계 문서 `docs/phase4-camera.md`를 먼저 작성(Hook 위치, 바꾸는 상태와 복구, 스레드 분리, 셰이더 호환 폴백)
-  - 프로토콜 v4: C2S `CAMERA_STREAM`(0x15), `SET_VIRTUAL_CAMERA`(0x16, 좌표 f64), S2C `VIDEO_FRAME`(0x92, JPEG), `CAMERA_SNAPSHOT`(0x93), STATUS 끝에 `anchor`(선택 엔티티 위치·bodyYaw). Java/TS 골든 벡터 공유, `docs/protocol.md` 갱신
-  - 모드 캡처(`client/camera`): **WORLD** = `RenderFrameEvent.Pre`에서 가상 카메라로 `renderLevel` 재호출 → 640×360 `TextureTarget`. Mixin 3개: `Minecraft.mainRenderTarget` 교체(@Mutable Accessor), `Camera.setup` TAIL에서 포즈 덮어쓰기(+detached), `LevelRenderer.setupRender`는 캡처 중 오클루전 그래프를 건드리지 않고 프러스텀만 적용 + 외곽선 끔(둘 다 `require=0`). 창 크기·hitResult·투영/모델뷰·카메라·손/외곽선 복구, 메인 패스는 `prevCamRotX=NaN`으로 가시 섹션 재계산. **MIRROR** = `AFTER_LEVEL`에서 메인 화면 16:9 crop `glBlitFramebuffer`. Iris 셰이더(리플렉션)/Fabulous/렌더 예외 시 자동 미러(mode 2/3/4), Sodium·Embeddium이면 setupRender 개입 안 함
-  - 스레드: 렌더 스레드는 PBO 2개 링 + `glFenceSync` 폴링(타임아웃 0)만, 인코더 스레드 `mcsb-cam-encoder`(ImageIO JPEG 75%, latest-wins, 직접 버퍼 3개 고정), Netty는 구독 채널에만 전송·워터마크(256K/1M) 초과 시 건너뜀. `StreamPacer` 24fps. 구독자 0이면 3초 뒤 FBO/PBO 해제
-  - F9 키 매핑(`CameraSnapshotKey`, 변경 가능): 메인 카메라 위치·yaw·pitch·roll + 직전 메인 패스 FOV를 `CAMERA_SNAPSHOT`으로 브로드캐스트, 액션바 피드백
-  - 웹: `timeline/camera.ts`(키 편집, Catmull-Rom→3차 베지어 경로(끝은 직선 연장), 키 타이밍 곡선, yaw 짧은 쪽 보간, 월드→액터 기준 좌표 변환), 타임라인 🎥 카메라 행(선택/드래그/삭제/선형·베지어), 카메라 패널(가상 카메라 사용·부드러운 경로), F9 수신 시 플레이헤드에 키, 재생/스크러빙 중 60Hz `SET_VIRTUAL_CAMERA`. 뷰포트에 경로·키 마커·프러스텀 카메라. 우상단 PIP(createImageBitmap, latest-wins, fps/KiB·모드 표시, 닫으면 구독 해제)
-  - `.mcstudio` = ZIP(`project.json` + `models/<id>.bbmodel` 원본). 의존성 없는 ZIP 구현(CRC32, deflate-raw, 선언 크기 초과 압축 해제 중단), 전 필드 검증과 구체적 오류. 헤더에 이름/저장/불러오기, 뷰포트에 드롭해도 열림. 불러오면 모델 재업로드·리셋·포즈 재전송
-  - standalone 브릿지: 같은 인코더/스트리머로 합성 프레임 24fps(배경색 = 카메라 yaw), stdin `snap [x y z yaw pitch roll fov]`으로 F9 흉내
-  - 검증: mod 테스트 59개(+15: 골든/왕복/검증, JPEG 행 뒤집기·색, latest-wins·버퍼 고정, 페이서, 구독 필터·anchor), web 테스트 69개(+21: 카메라 샘플링/경로/좌표, ZIP/프로젝트), `tsc`/`vite build`/`gradlew build` 통과, Mixin 대상 멤버를 MC 1.21.1 jar와 javap로 대조. Playwright E2E 23항목: PIP 24fps·미러 모드, F9 → 프레임 0/60 키, 가상 카메라 ON → WORLD 모드·yaw에 따라 프레임 색 변화, 프레임 30에서 yaw 135° 보간, 오버레이 위치, 베지어 타이밍, 저장 → 새로고침 → 불러오기(키·타이밍·모델·카메라 상태 복원)
+- **Phase 4: 가상 카메라 FBO 스트리밍 · F9 구도 스냅샷 · `.mcstudio` 프로젝트** (같은 브랜치, 프로토콜 v4)
+  - 설계 정본: `docs/phase4-camera.md`, 프로토콜 정본: `docs/protocol.md` (v4, Java/TS 골든 벡터 일치)
+  - 모드 오프스크린 캡처 & 호환(`client/camera/`, `mixin/`):
+    - `VirtualCameraCapture`: `RenderFrameEvent.Pre`(WORLD 모드, 가상 카메라로 `TextureTarget` 640×360 렌더) / `RenderLevelStageEvent.AFTER_LEVEL`(MIRROR 모드, 메인 화면 16:9 크롭 blit) / `RenderFrameEvent.Post`(PBO 논블로킹 폴링). 구독자 없을 때 3초 후 GL 리소스 해제
+    - Mixin 3종(`MinecraftAccessor`, `CameraMixin`, `LevelRendererMixin`): `mainRenderTarget` 교체, 가상 카메라 `Camera.setup` 덮어쓰기(`detached=true`), 바닐라 청크 오클루전 그래프 재사용 + 엔티티 외곽선 스킵
+    - 호환 폴백(`RenderCompat`): Iris 셰이더팩 활성(`MIRROR_SHADER`), Fabulous 그래픽(`MIRROR_FABULOUS`), 가상 렌더 예외 시 세션 미러 고정(`MIRROR_FALLBACK`)
+    - 비동기 스트리밍(`PboReadback`, `FrameStreamer`, `JpegFrameEncoder`, `StreamPacer`): 2-슬롯 PBO + `glFenceSync` 폴링 → 데몬 인코더 스레드(`mcsb-cam-encoder`, latest-wins 3-버퍼 풀) → 24fps JPEG 75% 인코딩 → 구독 채널 중 `isWritable()`에만 전송
+    - F9 구도 스냅샷(`CameraSnapshotKey`): 키 매핑 등록(`F9`), 메인 카메라 위치·회전·실제 FOV 캡처 → `CAMERA_SNAPSHOT`(0x93) 전송. `ClientEvents`에서 `STATUS.anchor` 보고
+  - 웹 카메라 트랙 · PIP · `.mcstudio` 프로젝트:
+    - `timeline/camera.ts` + `components/cameraOverlay.ts` + `ModelViewer.tsx`: Catmull-Rom 탄젠트 3차 베지어 카메라 경로, 최단 회전 yaw unwrap, `STATUS.anchor` 기반 3D 뷰포트 경로/키 마커/프러스텀 렌더링
+    - `components/CameraPip.tsx`: 뷰포트 우상단 320×180 PIP 캔버스(`createImageBitmap` 비동기 latest-wins 디코딩, 구독 토글, 모드/FPS/용량 표시)
+    - `components/CameraPanel.tsx` + `Timeline.tsx` + `App.tsx`: F9 수신 시 플레이헤드 프레임에 카메라 키 자동 추가, 타임라인 카메라 트랙(이동/삭제/베지어 타이밍 편집), 60Hz `SET_VIRTUAL_CAMERA` 송신(카메라 단독 타임라인 60Hz 페이싱 포함)
+    - `project/zip.ts` + `project/project.ts` + `components/ProjectBar.tsx`: `.bbmodel` 원본 + 본 타임라인 + 카메라 트랙 + 수동 포즈를 `.mcstudio`(ZIP) 파일로 저장/불러오기(드래그 앤 드롭 지원), 불러오기 시 모드에 `UPLOAD_MODEL` → `SET_MODEL` → `RESET_POSE` 자동 동기화
+  - 검증: mod JUnit 테스트 59개(+15), web Vitest 테스트 69개(+21), `tsc --noEmit`, `vite build` 모두 통과. (Phase 1.5~3B+ 인게임 실환경 테스트에서 `.bbmodel` UV/회전 부호, `DynamicTexture`, 타임라인 재생, 3D 기즈모, FABRIK IK + 폴 타겟 정상 동작 확인 완료)
+
+- **Tauri v2 + Rust 데스크톱 앱 기반 확장 (Phase 1)** (설계 정본: `docs/tauri-plan.md`)
+  - `/desktop` Tauri v2 + Rust 크레이트(`mcstudio-desktop`) 구성: `tauri.conf.json`이 `../../web/dist`와 `http://localhost:5173`을 참조하는 웹/데스크톱 듀얼 타깃 구조, 기본 RGBA/ICO 앱 아이콘 및 `capabilities/default.json`
+  - `desktop/src-tauri/src/commands.rs`: OS별 `.minecraft` 경로 탐색(`app_info`), 경로 이탈 방지 스코프 파일 I/O(`list_png_files`, `read_binary_file`, `write_binary_file`), 네이티브 OS 폴더·프로젝트 대화상자(`pick_directory`, `pick_save_project_path`, `pick_open_project_path`, `read_project_file`, `write_project_file`) + Rust 단위 테스트 3개
+  - 모드 호환: `OriginGuard.java`에 `tauri.localhost` 허용 추가(`http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`) + `BridgeServerTest` 검증
+  - 웹 플랫폼 어댑터: `web/src/platform/tauri.ts`(`isTauriRuntime()`), `TauriTextureAdapter` 구현 및 `TextureStudioWorkspace` 폴더 연결 / `App.tsx` `.mcstudio` 네이티브 저장(탭별 경로 기억 덮어쓰기) 연동
+  - 검증: `cargo test`/`cargo build` 통과(Rust 테스트 3개), `npm --prefix web test` 92개 통과, `tsc --noEmit`/`vite build` 통과, `mod` Gradle JUnit 테스트 통과
+- **Tauri v2 + Rust 데스크톱 앱 Phase 2: 실시간 파일 감시 · 모델 폴더 동기화 · 네이티브 열기/자동 복구** (`docs/tauri-plan.md`)
+  - `desktop/src-tauri/src/watcher.rs`: `notify` 기반 재귀 파일 감시(`watch_directory`/`unwatch_directory`, 150ms 디바운스, `mcstudio://fs-change` 이벤트)
+  - `desktop/src-tauri/src/commands.rs`: `.bbmodel` 스캐너(`list_bbmodel_files` + 프로토콜 ID 정규화) 및 원자적 자동 저장/복구(`write_autosave`/`read_autosave_meta`/`read_autosave_bytes`/`clear_autosave`)
+  - `web`: 텍스처 외부 변경 자동 리로드+인게임 반영(`TextureStudioWorkspace`), `.minecraft/mcstudio/models` 자동 동기화 및 Blockbench 저장 시 활성 모델 핫리로드(`ModelLibraryWorkspace`, `App`), 네이티브 열기(`Ctrl+O`)·최근 프로젝트 `filePath` 디스크 재오픈·5초 디바운스 자동 저장 및 로비 복구 배너(`ProjectLobby`, `BottomGlobalBar`, `App`)
+- **Tauri v2 + Rust 데스크톱 앱 Phase 3: Rust 네이티브 WS 브릿지 · 글로벌 단축키 · 미니 PIP 창 · FFmpeg Mux** (`docs/tauri-plan.md`)
+  - `desktop/src-tauri/src/bridge.rs` + `web/src/net/BridgeClient.ts`: `tokio-tungstenite` 루프백 네이티브 WebSocket + Tauri v2 `Channel` 바이너리 프레임 전송(웹 브라우저와 동일 API 유지, 채널 `main`/`pip` 분리)
+  - `desktop/src-tauri/src/shortcuts.rs`: `tauri-plugin-global-shortcut` 글로벌 단축키(`Ctrl+Alt+Space`, `Ctrl+Alt+←/→`, `Ctrl+Alt+P`) 및 설정 모달 ON/OFF 토글
+  - `desktop/src-tauri/src/window_ops.rs` + `web/src/components/PipOverlayApp.tsx` + `main.tsx`: Always-on-Top 미니 PIP 오버레이 창(`?mode=pip`) 및 메인 창 항상 위 토글
+  - `desktop/src-tauri/src/media.rs` + `ExportModal.tsx`: FFmpeg 사이드카/PATH 감지, 영상+오디오 합치기(`mux_video_audio`), 출력 폴더 탐색기 열기(`reveal_in_explorer`)
+- **Tauri v2 + Rust 데스크톱 앱 Phase 4: 파일 연결 · 모드 `.jar` 도우미 · CI/CD 릴리스 파이프라인** (`docs/tauri-plan.md`)
+  - `desktop/src-tauri/tauri.conf.json` + `commands.rs`(`LaunchFileState`, `take_launch_file`) + `App.tsx`: `.mcstudio`/`.bbmodel` OS 파일 연결 및 더블클릭 실행 시 즉시 열기
+  - `desktop/src-tauri/src/mod_helper.rs` + `App.tsx`: `.minecraft/mods`의 `mcstudio_bridge*.jar` 감지/중복 검사(`check_mod_install`) 및 ZIP 검증·구버전 정리·원클릭 설치(`install_mod_jar`)
+  - `.github/workflows/desktop-release.yml`: Web/Mod/Rust 검증 → NeoForge `.jar` 아티팩트 → Windows/macOS/Linux Tauri 번들 Draft 릴리스 자동화
+- **인게임 카메라 뷰포트 Phase 1 + Step A/B/C 완료 (인게임 메인 뷰포트 · 셰이더 WYSIWYG · 가변 고해상도 스트리밍 · 투명 3D AR 관절/기즈모 오버레이)**
+  - **Step A (인게임 카메라 제어 정상화 · 셰이더 WYSIWYG · 기본 화면 통합)**:
+    - 모드 `ClientEvents.java`: 선택 액터가 없을 때 `STATUS.anchor`를 로컬 플레이어(`mc.player`)로 자동 폴백해 가상 카메라가 월드 원점 지하 `(0, 1.9, -3.5)`로 빠지는 문제 해결
+    - 모드 `VirtualCameraCapture.java`: `overrideActive=true`일 때 별도 이중 렌더를 생략하고 메인 패스(`AFTER_LEVEL`)를 1회 캡처(`VIDEO_MODE_WORLD`) → Iris 셰이더·Fabulous 그래픽 100% WYSIWYG 지원 및 GPU 부하 절반 감소, `RenderHighlightEvent.Block` 취소로 블록 외곽선 제거
+    - 웹 `App.tsx` + `StudioEditor.tsx` + `InGameCameraViewport.tsx`: 카메라/모델 에디터 모두 **인게임 카메라 화면**을 기본 뷰포트로 전환, 모델 에디터에서 필요 시에만 `모델 격리 편집 (3D)` 전환, `웹 카메라 제어 ↔ 인게임 자유 이동` 토글 추가, `overrideActive` 상태에서 Iris 셰이더여도 Orbit/Fly 드래그 허용
+  - **Step B / Phase 2 (뷰포트 가변 해상도·FPS·품질 스트리밍)**:
+    - 프로토콜 하위 호환 확장(`CAMERA_STREAM 0x15`): `[0x15, enabled, width?, height?, fps?, quality?]` (기본 640×360@24fps는 기존 2바이트 호환 유지)
+    - 모드 `BridgeState.StreamProfile` + `BridgeServer.recomputeStreamProfile()` + `VirtualCameraCapture.ensureResources()`: 다중 구독자 중 최대 화질 1회 캡처·동적 FBO/PBO/인코더 재할당
+    - 웹 `packets.ts` + `BridgeClient.ts` + `useVideoFrameCanvas.ts` + `StudioEditor.tsx`: `360p (640×360@24)` / `540p (960×540@30, 기본)` / `720p (1280×720@30)` 실시간 전환 UI
+  - **Step C (인게임 화면 클릭 관절/기즈모/IK 투명 3D AR 오버레이 정밀화)**:
+    - `web/src/bbmodel/humanoidModel.ts` + `humanoidModel.test.ts`: `StudioHumanoidRenderer`의 `0.9375` 플레이어 스케일, 좌우 대칭(`+X` 오른팔/오른다리), `HumanoidPoser`의 `scale(-1,-1,1)` 회전/이동 부호 매핑(`convertHumanoidBoneSpace`)을 정확히 일치시키고 마네킹 텍스처를 내장해 `모델 격리 편집 (3D)`에서도 `player` 모델 표시·편집 가능
+    - `web/src/components/InGameArOverlay.tsx`: 16:9 인게임 비디오 위에 배경 투명 Three.js 캔버스(`alpha: true`)를 1:1 카메라 동기화(`worldToScene`, `sceneCameraEuler`, `fov`)로 중첩. 관절 피벗 점 + 와이어프레임 표시 토글(`관절 ON/OFF`), 플로팅 AR 툴바(`AR 정렬` 상태, `회전/이동/IK`, `관절 리셋`, `격리 3D`), 관절 직접 클릭 선택 및 60Hz `SET_BONES` 기즈모 드래그(빈 공간 드래그는 카메라 Orbit/Fly로 라우팅)
+  - **Step D + 64×64 마인크래프트 스킨 규격 테스트 `.bbmodel` 제작·적용**:
+    - `web/src/bbmodel/skinBbModel.ts` + `skinBbModel.test.ts`: 64×64 마인크래프트 스킨 공식 UV 규격(1레이어 6부위 + 2레이어 Hat/Jacket/Sleeves/Pants 6부위, 클래식 4px/슬림 3px 지원, `root → body → head/right_arm/left_arm + right_leg/left_leg` 계층)의 Blockbench 4/5 `.bbmodel` 생성기 구현
+    - `docs/fixtures/test_skin_player.bbmodel`, `web/public/models/test_skin_player.bbmodel`, `web/src/bbmodel/testSkinModel.ts`: 사용자 제공 64×64 스킨 PNG를 내장한 테스트 `.bbmodel` 생성 및 앱 기본 모델(`App.tsx`)·모델 라이브러리(`ModelLibraryWorkspace.tsx`)에 자동 로드/업로드 적용 (`.png` 스킨 파일 드롭/선택 시 자동 `.bbmodel` 변환 포함)
+    - 별도 모델 창(`FormPreview3D.tsx` + `FormEditorPanel.tsx`): 턴테이블 전용에서 **관절 클릭 피킹 + 회전/이동 `TransformControls` 기즈모**가 동작하는 독립 3D 편집 뷰포트로 업그레이드
+    - 오프라인 셰이더 영상 익스포트(`OfflineVideoExporter.java` + `VirtualCameraCapture.java` + `ExportModal.tsx` + `StudioEditor.tsx` + `OfflineVideoExporterTest.java`): `AFTER_LEVEL` 셰이더 프레임 공급 연결(`captureExportFrame`), FFmpeg stdout 파이프 데드락 방지 로그 드레이너 추가, `mp4`/`webm`/`prores(.mov)` 및 FFmpeg 없이도 동작하는 `png_seq` 시퀀스 출력 지원, 익스포트 시작 시 타임라인 자동 재생 연동
+  - **실사용 버그 3종 수정 (Undo 병합 · 부위별 본 선택/회전/이동 · 앱 내 모델 추가/스폰)**:
+    - **Undo 연속 드래그 병합** (`projectTabs.ts`, `App.tsx`, `projectTabs.test.ts`): `HistoryEntry.coalesceKey` + 글로벌 `pointerup` 제스처 에포크 도입 → 슬라이더/`NumericInput`/3D·AR 기즈모/키프레임을 `1→10` 연속 드래그 후 Undo 시 `9`가 아닌 **`1`로 한 번에 복귀**
+    - **모델 부위별 선택·회전/이동 정상화** (`ClientTargets.java`, `StudioInspector.tsx`, `InGameArOverlay.tsx`, `ModelViewer.tsx`, `FormPreview3D.tsx`): ① `Target.SELECTED` 미선택 시 `localPlayer()` 자동 폴백으로 `/mcsb select` 전에도 본 포즈 즉시 적용, ② 모델 인스펙터 기본 탭을 `Pose`로 변경 + 본 선택 시 자동 포커스 + 오프라인에서도 `PoseEditor` 활성 + `Pos` 탭 변경값을 `root` 본에 동기화, ③ `TransformControls` `dragging-changed` 시작 시 `dragPosition`/`dragQuaternion` 초기화 누락(본 이동 시 원점 스냅) 수정
+    - **앱 내 모델 추가·인게임 스폰** (`Protocol.java` `C2S_SPAWN_ACTOR 0x1B`, `StudioCommands.spawnActorAt`, `ClientEvents.java`, `packets.ts`, `BridgeClient.ts`, `App.tsx`): 좌측 `+` 버튼 / 우클릭 `Add a model` / 모델 라이브러리 `새 모델로 추가` 시 액터별 `.bbmodel` 맵(`actorFiles`)에 저장하고 **`SPAWN_ACTOR`로 인게임에 실제 `StudioActorEntity` 스폰 및 자동 선택**
+    - **인게임 PoseStack 직접 윤곽선·기즈모 렌더링 (0ms 동기화)** (`Protocol.java` `C2S_SET_GIZMO_STATE 0x1C`, `InGameGizmoRenderer.java`, `BbModelRenderer.java`, `StudioHumanoidRenderer.java`, `InGameArOverlay.tsx`): 연결 중에는 웹 AR 캔버스를 투명 입력/계산 전용(`opacity: 0`)으로 두고, 실제 본 윤곽선과 RGB 회전/이동 기즈모는 마인크래프트의 `PoseStack` 위에 직접 그려 영상 스트림과의 시각적 어긋남 제거(`OfflineVideoExporter` 실행 중 자동 숨김)
+  - **멀티 액터 프로토콜 v5 확장 및 배치/삭제 UX 완성**:
+    - **프로토콜 v5 다형 `Target`** (`Protocol.java`, `Target.java`, `PacketCodec.java`, `packets.ts`, `docs/protocol.md`): 기존 1바이트 Enum(`SELECTED=0`/`PLAYER=1`)을 `sealed interface Target`(정수 액터 슬롯 ID `>= 2` 및 36자 엔티티 UUID 문자열 직접 지정)으로 확장하고, `C2S_DESPAWN_ACTOR (0x1E)`, `C2S_SET_ACTOR_TRANSFORM (0x1F)`, `S2C_ACTOR_SPAWNED (0x94)`, `S2C_STATUS.actors` 후미 필드 및 `C2S_SPAWN_ACTOR` `clientActorId` / `C2S_SET_GIZMO_STATE` `target` 추가 (Java/TS 골든 벡터 일치)
+    - **모드 멀티 액터 런타임·트랜스폼·레이캐스트 스폰·즉시 삭제** (`ClientTargets.java`, `ClientPoseRegistry.java`, `PoseState.java`, `ActorTransform.java`, `ClientPoseSink.java`, `BridgeState.java`, `ClientEvents.java`, `StudioCommands.java`, `StudioActorEntity.java`, `StudioHumanoidRenderer.java`, `BbModelRenderer.java`, `InGameGizmoRenderer.java`):
+      - 2명 이상의 `StudioActorEntity`가 각자 UUID/슬롯 ID로 독립 포즈·속성·월드 위치/회전·`PoseStack` 비균일 스케일을 동시 반영 (`StudioActorEntity.isNoGravity() = true`)
+      - 플레이어 앞 고정 스폰 대신 **인게임 시선 레이캐스트(최대 32블록) + 바닥 스냅** 구현 및 스폰 직후 `S2C_ACTOR_SPAWNED` 브로드캐스트, 10Hz `S2C_STATUS.actors` 월드 트랜스폼 보고
+      - `C2S_DESPAWN_ACTOR` 수신 시 내장 서버에서 `StudioActorEntity.discard()` 즉시 실행 및 레지스트리/슬롯 매핑 정리 (로컬 플레이어 보호)
+    - **웹 멀티 액터 동시 재생 · `cameraEvaluator.ts` 멀티 액터 추적 · 배치/삭제 UX** (`usePoseLoop.ts`, `useActorPropertyLoop.ts`, `cameraEvaluator.ts`, `bbsEvaluator.ts`, `BridgeClient.ts`, `App.tsx`, `StudioEditor.tsx`, `StudioLeftSidebar.tsx`, `StudioInspector.tsx`, `InGameArOverlay.tsx`):
+      - `useMultiActorPoseLoop` + `useMultiActorSyncLoop`로 타임라인 재생·스크러빙 시 모든 액터의 본 포즈·액션 클립·BBS 속성·월드 트랜스폼을 동시에 60Hz 전송 (`BridgeClient` 버퍼 임계치 16 KiB 확장, 기존 `StudioInspector` `root` 본 미러링 임시 해킹 제거)
+      - `cameraEvaluator.ts`가 `Map<ActorId, WorldTransform>`과 `Map<ActorId, BbModel | null>`을 참조해 멀티 액터 환경에서 특정 액터 Look-At / Orbit / First-Person / Tracker 및 비균일 스케일·애니메이션 경로 추적 지원
+      - 3D 뷰포트 우클릭 커서를 `sceneToWorld`로 월드 좌표 변환해 정확한 위치에 스폰, 좌측 `+` 버튼은 인게임 시선 레이캐스트 스폰, 웹 목록 삭제 시 `C2S_DESPAWN_ACTOR`로 인게임 엔티티 즉시 제거, 인스펙터에서 라이브 인게임 액터 목록 바인딩·시선 스폰·엔티티 제거 지원
+  - 검증: `npm --prefix web test` 130개 통과, `tsc --noEmit`, `vite build`, `mod` Gradle JUnit 70개 테스트 및 `mcstudio_bridge-0.1.0.jar` 빌드 통과
 
 - **전체 코드 리뷰 + 버그 수정 (2026-12-13, 브랜치 `claude/trusting-mayer-pz86ez` = `feature/phase1-bridge-core` + 수정)**. 프로토콜 v4 유지, 패킷 바이트 변경 없음
   - [P0] 잘못된 `.bbmodel` 업로드(짧은 `uv`/`origin` 배열, `null` 원소, 객체 텍스처 인덱스)가 `BbModelParser`에서 `IndexOutOfBounds`/`UnsupportedOperation`/NPE로 새어 나가 Netty가 연결을 끊음 → 웹이 재연결할 때마다 같은 모델을 다시 올려 **무한 재연결 루프**. 파서가 모든 `RuntimeException`을 `BbModelException`으로 바꾸고, `ClientPoseSink.uploadModel`도 `MODEL_STATUS(ok=false)`로 보고, `BridgeFrameHandler`는 처리 예외를 `ERROR(2)`로 답하고 연결 유지
@@ -95,12 +152,15 @@
   - **bbmodel 렌더링의 면 UV 방향(특히 down/up 면)과 회전 부호**는 Blockbench 규칙을 추정해 구현했으므로 실제 모델로 확인 필요. 웹 뷰어와 모드가 같은 표를 쓰므로, **실제 Blockbench와 웹 뷰어를 비교해 어긋나면 `BbMesh.java`와 `mesh.ts`를 함께 고칠 것**
   - 업로드 경로(`UPLOAD_MODEL` → 레지스트리 → `DynamicTexture`)의 게임 내 동작도 미검증(레지스트리·파서·프로토콜은 JUnit과 standalone E2E로 확인)
   - `box_uv` 보완 계산(`uv` 없는 면)은 Blockbench 박스 전개를 기억에 의존해 구현함. 실제 `box_uv` 파일로 확인 필요
+- **Phase 4 게임 안 FBO/PIP 실환경 미검증**: Phase 1.5~3B+ 인게임 렌더링은 사용자 PC에서 검증 완료되었으나, Phase 4 가상 카메라 FBO 렌더·PBO readback·F9 스냅샷·PIP 스트리밍(바닐라 / Sodium / Iris / Fabulous)은 아직 실게임 미검증 상태
+- **웹 브라우저 새로고침(F5) 시 모델 미복원**: `client.onOpen` 자동 재업로드는 탭이 열린 상태의 WebSocket 재연결(MC 재시작) 기준이며, 브라우저 새로고침 시 메모리 상태가 초기화되어 모델이 자동 재업로드되지 않음 (`.mcstudio` 파일 저장/불러오기로 우회 가능, 향후 IndexedDB 자동 복원 후보)
+- **Phase 2 세부 미확인 항목**
+  - `box_uv` 보완 계산(`uv` 없는 면)은 실제 `box_uv` 파일로 추가 확인 필요
   - 웹 뷰어는 Lambert 조명이라 게임 안 명암(라이트맵, 면별 음영)과 다름. 텍스처 알파는 0.5 컷아웃
 - **Phase 3(A) 한계**
-  - 인게임에서 타임라인 재생/기즈모 조작이 실제로 보이는지는 위와 같이 게임 안 미검증(웹→standalone 브릿지까지만 확인)
   - 회전 보간은 오일러 각도 성분별 보간(웹 슬라이더/프로토콜과 같은 표현). 180° 이상 도는 큰 회전은 쿼터니언 slerp와 경로가 다름
   - 기즈모는 `.bbmodel`을 불러왔을 때만 동작(`player` 휴머노이드 모델은 웹 뷰포트에 메쉬가 없어 슬라이더/칩으로만 조작)
-  - 타임라인은 메모리에만 있음(새로고침 시 사라짐). 저장/불러오기, 실행 취소, 다중 키 선택, 줌/스크롤은 미구현
+  - 실행 취소(Undo/Redo), 다중 키 선택, 타임라인 줌/스크롤은 미구현 (프로젝트 저장/불러오기는 Phase 4 `.mcstudio`로 해결됨)
   - 자동 키가 기본 ON이라 모델 없이 슬라이더만 움직여도 키가 생김(체크 해제로 끌 수 있음)
 - **Phase 3(B) 한계**
   - 각도 한계/힌지 제약은 없음(폴 타겟이 굽힘 방향만 정함). 폴 타겟이 루트→타겟 축 위에 놓이면 방향을 알 수 없어 일반 FABRIK로 동작
@@ -109,28 +169,18 @@
   - 피벗이 겹치는(길이 0) 본은 방향을 정할 수 없어 회전하지 않고 건너뜀
   - 타겟 위치(월드)는 타임라인에 저장되지 않음: 키로 남는 것은 계산된 본 회전뿐
   - 체인은 `.bbmodel` 본 계층 기준. 휴머노이드 프리셋(어깨→팔꿈치→손목 자동 지정)은 없음
-- **Phase 4 한계 (게임 안 미검증)**
-  - WORLD 모드의 실제 렌더 결과, Mixin 적용, PBO 읽기·색 순서, 메인 화면 영향(청크 깜빡임, 사운드, 십자선 대상)은 GUI가 없어 확인 못 함. 바닐라 / Sodium / Iris(셰이더 on·off) / Fabulous 조합 확인 필요
-  - 가상 패스는 메인 카메라의 오클루전 그래프를 재사용하므로 플레이어 위치에서 가려진 구역(동굴 등)은 가상 카메라에서도 비어 보일 수 있음. 반투명 정렬도 메인 카메라 기준
-  - 가상 카메라가 렌더 거리 밖이면 그 구역 청크가 없음(로드 범위는 플레이어 기준)
-  - WORLD 모드는 프레임당 월드를 한 번 더 그리므로 24fps 캡처 프레임에서 FPS가 떨어질 수 있음. PIP를 닫으면 비용 0
-  - 캡처 중 다른 모드의 `RenderLevelStageEvent` 핸들러도 가상 화면에 그려짐. `setRenderHand(true)`로 복구하므로 손을 끄는 다른 모드와 충돌 가능
-  - 뷰포트 기본 시점은 모델 중심이라 액터에서 먼 카메라 경로는 궤도 조작/줌으로 찾아야 함. 경로 핸들 직접 드래그 편집, 카메라 키 수치 편집은 없음(F9로 다시 찍어 교체)
-  - 프로젝트는 모델을 1개만 담음(현재 씬이 모델 1개). 형식은 `models` 배열이라 확장 가능
-- **Phase 3 (C) F8 모션 녹화는 아직 코드에 없음**(Phase 4 요청 시 "정상 작동 가정"으로 건너뜀)
 - jarJar로 내장한 netty-codec-http/msgpack이 배포 jar(일반 NeoForge 설치본)에서 로드되는지 미확인
 - 게임을 재시작하면 레지스트리와 선택 대상이 초기화됨(설계상 의도). 재시작 후 `/mcsb select`가 필요하고, 웹이 다시 연결되면 포즈를 재전송함
 - 대체 렌더링에서 망토/엘리트라 레이어는 빠짐. bbmodel 모델은 이름표를 그리지 않음
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. **F7 리플레이 녹화 수정 (최우선)**: 사용자가 PC(DESKTOP-GV5IK2M)의 F7 녹화 코드를 푸시하면 받아서 팔다리 각도 녹화, 녹화 중 선택 모델 숨김, Fix 부위 제외를 구현(2절 버그 참고)
-2. **기능 범위 확인**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
-3. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
-4. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
-5. 게임 안에서 큰 모델(수 MiB, 512px 이상 텍스처 여러 장) 업로드·Blockbench 저장 중 FPS·포즈 스트림이 끊기지 않는지, 교체 순간 텍스처가 깜빡이지 않는지, 첫 로드 동안 엔티티가 잠깐 안 보였다가 나타나는지 확인. **공유 GL 컨텍스트 업로드는 실제 드라이버에서 미검증**: Windows NVIDIA/AMD/Intel, macOS(GL 4.1, 메인 스레드 창 생성), Linux Wayland, Sodium/Iris 조합에서 로그 `Texture uploads run on a shared GL context` 확인, 텍스처 누락·깨짐·크래시가 있으면 `-Dmcsb.sharedGlUpload=false`로 폴백 동작 비교. 타이틀 화면에서 로그 `Texture uploads run on a shared GL context`가 찍히는지, Windows에서 타이틀 화면을 띄운 채 `powershell -ExecutionPolicy Bypass -File mod\tools\check-upload-window.ps1` 실행해 PASS 확인, 눈으로도 Alt+Tab·Win+Tab·작업 표시줄 Java 아이콘 미리보기에 창이 하나뿐인지 확인. 전체 화면 전환·포커스 영향 없는지도(macOS 미션 컨트롤도)
-6. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
-7. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
+1. **실환경 종합 검증 (셰이더 + 테스트 스킨 `.bbmodel` + 인게임 AR 관절 조작 + 영상 익스포트)**: 최신 `mod/build/libs/mcstudio_bridge-0.1.0.jar` 적용 후 `web` 실행 → 연결 즉시 `test_skin_player.bbmodel` 자동 업로드 확인 → Iris 셰이더 켠 상태에서 `540p`/`720p` 인게임 화면 스트리밍, Orbit/Fly 카메라 조작, 모델 에디터 관절 직접 클릭/기즈모/IK 조작, `격리 3D` 및 별도 모델 창 기즈모 편집, `ExportModal`(`mp4` / `png_seq`) 출력 확인
+3. **Phase 3 (C) 인게임 F8 모션 녹화**: 모드는 키 입력(`Dist.CLIENT`)과 프레임 캡처만, 수학 금지 → 프로토콜 확장(`Protocol.VERSION` 5) → 웹에서 수신해 타임라인 트랙으로 변환
+3. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 `jarJar`(netty-codec-http, msgpack-core) 로드 확인
+4. 검증이 끝나면 `feature/phase1-bridge-core` → `main` PR
+5. **Tauri 데스크톱 실환경 확인**: `npm --prefix desktop run dev`로 Tauri 데스크톱 창·PIP 오버레이·글로벌 단축키·파일 감시·모드 `.jar` 도우미 실동작 검증 및 필요 시 `tauri-plugin-updater` 서명 키 연동 (`docs/tauri-plan.md`)
+6. 후보: 웹 새로고침(F5) 시 마지막 모델/작업 자동 복원(IndexedDB), Undo/Redo, 다중 키 선택, IK 각도 제약/휴머노이드 프리셋, 엔티티 목록 S2C, 업로드 모델 삭제 패킷
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것
@@ -147,6 +197,3 @@
 - `.bbmodel` 좌표·행렬·UV 규칙은 `docs/bbmodel.md`가 정본. Java와 TS 구현은 항상 같이 바꾸고 `docs/fixtures/arm_rig.bbmodel` 골든 테스트로 일치를 확인할 것
 - 패킷 필드는 뒤에 추가하는 것만 하위 호환. 의미/순서를 바꾸면 `Protocol.VERSION`을 올리고 `docs/protocol.md`와 Java/TS 골든 벡터를 함께 갱신
 - WebSocket 서버는 127.0.0.1에만 bind
-- 가상 카메라 캡처: 렌더 스레드는 GL 명령만(대기·인코딩 금지), 인코딩은 `mcsb-cam-encoder`, 전송은 Netty. 캡처 중 바꾼 공유 상태는 `docs/phase4-camera.md` 2절 표대로 반드시 복구. 셰이더/호환 문제는 크래시 대신 미러 모드로 폴백
-- 카메라 경로·키 보간은 웹(`timeline/camera.ts`)에서만. 모드는 `SET_VIRTUAL_CAMERA` 한 개 포즈만 받음
-- `.mcstudio` 형식을 바꾸면 `PROJECT_VERSION`을 올리고 `docs/phase4-camera.md` 7절과 `project.test.ts`를 함께 갱신

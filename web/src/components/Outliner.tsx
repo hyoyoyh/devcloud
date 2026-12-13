@@ -9,9 +9,9 @@ interface Props {
   onSelect: (bone: string) => void;
 }
 
-/** Bone hierarchy of the loaded model. Top-level cubes without a group live in the unnamed root and have no bone. */
+/** Bone hierarchy of the loaded model. */
 export function Outliner({ root, pose, selected, onSelect }: Props) {
-  if (root.children.length === 0) return <p className="muted small">이 모델에는 본(그룹)이 없습니다.</p>;
+  if (root.children.length === 0) return <p className="muted compact-empty">본 없음</p>;
   return (
     <ul className="outliner" role="tree" aria-label="본 계층">
       {root.children.map((g, i) => (
@@ -22,7 +22,6 @@ export function Outliner({ root, pose, selected, onSelect }: Props) {
 }
 
 function Node({ group, pose, selected, onSelect }: Omit<Props, 'root'> & { group: BbGroup }) {
-  // The mod only accepts [A-Za-z0-9_.-]{1,64}; other names cannot be posed in game.
   const sendable = BONE_NAME.test(group.name);
   return (
     <li role="treeitem" aria-expanded={group.children.length > 0 ? true : undefined} aria-selected={selected === group.name}>
@@ -30,11 +29,11 @@ function Node({ group, pose, selected, onSelect }: Omit<Props, 'root'> & { group
         type="button"
         className={`bone${selected === group.name ? ' active' : ''}${pose[group.name] ? ' edited' : ''}`}
         disabled={!sendable}
-        title={sendable ? undefined : '게임에서 사용할 수 없는 본 이름입니다 (영문, 숫자, _ . - 만 가능)'}
+        title={sendable ? group.name : '사용 불가 본 이름'}
         onClick={() => onSelect(group.name)}
       >
-        {group.name || '(이름 없음)'}
-        {group.cubes.length > 0 && <span className="muted"> · {group.cubes.length}</span>}
+        <span className="bone-name">{group.name || '(unnamed)'}</span>
+        {group.cubes.length > 0 && <span className="bone-count">{group.cubes.length}</span>}
       </button>
       {group.children.length > 0 && (
         <ul role="group">

@@ -28,3 +28,8 @@ Thumbs.db
 mod/run/
 mod/runs/
 mod/repo/
+
+# Rust / Tauri desktop build output
+desktop/target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MC-Studio Bridge",
+  "version": "0.1.0",
+  "identifier": "com.mcstudio.bridge",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../web run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm --prefix ../web run build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MC-Studio Bridge",
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "backgroundColor": "#0f1117"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Video",
+    "shortDescription": "Real-time Minecraft Machinima Studio",
+    "longDescription": "Desktop studio for real-time Minecraft NeoForge 1.21.1 actor posing, FABRIK IK, keyframe timelines, virtual camera streaming, and .bbmodel workflows.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["mcstudio"],
+        "name": "MC-Studio Project",
+        "description": "MC-Studio Bridge Machinima Project Archive",
+        "mimeType": "application/x-mcstudio-project",
+        "role": "Editor"
+      },
+      {
+        "ext": ["bbmodel"],
+        "name": "Blockbench Model",
+        "description": "Blockbench 3D Rig Model",
+        "mimeType": "application/x-blockbench-model",
+        "role": "Viewer"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

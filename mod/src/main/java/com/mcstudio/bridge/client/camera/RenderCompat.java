@@ -9,7 +9,7 @@ import com.mojang.logging.LogUtils;
 import net.neoforged.fml.ModList;
 
 /** Detects renderer mods that change what the virtual camera pass may safely do. Everything is optional (reflection). */
-final class RenderCompat {
+public final class RenderCompat {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String[] IRIS_IDS = {"iris", "oculus"};
     private static final String[] SODIUM_IDS = {"sodium", "embeddium"};
@@ -52,6 +52,32 @@ final class RenderCompat {
             return (boolean) irisShaderPackInUse.invoke(irisGetInstance.invoke(null));
         } catch (ReflectiveOperationException | RuntimeException e) {
             return true;
+        }
+    }
+
+    /**
+     * Toggles Iris shaders on/off via reflection when Iris is installed; safely ignored otherwise.
+     *
+     * @return true if Iris was present and the toggle was invoked
+     */
+    public static boolean setIrisShadersEnabled(boolean enabled) {
+        if (!anyLoaded(IRIS_IDS)) {
+            return false;
+        }
+        try {
+            Class<?> iris = Class.forName("net.irisshaders.iris.Iris");
+            Object config = iris.getMethod("getIrisConfig").invoke(null);
+            if (config == null) {
+                return false;
+            }
+            config.getClass().getMethod("setShadersEnabled", boolean.class).invoke(config, enabled);
+            config.getClass().getMethod("save").invoke(config);
+            iris.getMethod("reload").invoke(null);
+            LOGGER.info("Toggled Iris shaders -> {}", enabled);
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("Iris shader toggle skipped (API mismatch or unavailable): {}", t.getMessage());
+            return false;
         }
     }
 

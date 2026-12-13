@@ -1,7 +1,7 @@
 // .bbmodel (JSON) -> BbModel. Same subset and rules as mod/.../BbModelParser.java:
 // cube elements, the outliner group tree (Blockbench 4 inline groups and Blockbench 5 top-level "groups"),
 // and data-URI textures. Meshes, locators and animations are ignored.
-import { FACE_DIRS, type BbCube, type BbFace, type BbGroup, type BbModel, type FaceDir, type Vec3 } from './types';
+import { FACE_DIRS, type BbCube, type BbFace, type BbGroup, type BbModel, type BbRawFace, type FaceDir, type Vec3 } from './types';
 
 export class BbModelError extends Error {}
 
@@ -61,11 +61,32 @@ function readOutliner(entries: unknown[], parent: BbGroup, cubes: Map<string, Bb
       origin: vec(props, 'origin'),
       rotation: vec(props, 'rotation'),
       cubes: [],
+      rawFaces: parseRawFaces(props.raw_faces),
       children: [],
     };
     parent.children.push(group);
     if (Array.isArray(node.children)) readOutliner(node.children, group, cubes, groups);
   }
+}
+
+function parseRawFaces(raw: unknown): BbRawFace[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: BbRawFace[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const f = item as Json;
+    if (!Array.isArray(f.corners) || f.corners.length < 12 || !Array.isArray(f.uv) || f.uv.length < 8) continue;
+    const n = Array.isArray(f.normal) && f.normal.length >= 3
+      ? [Number(f.normal[0]), Number(f.normal[1]), Number(f.normal[2])] as Vec3
+      : ([0, 1, 0] as Vec3);
+    out.push({
+      texture: num(f, 'texture', 0),
+      corners: f.corners.slice(0, 12).map(Number),
+      normal: n,
+      uv: f.uv.slice(0, 8).map(Number),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function parseCube(e: Json): BbCube {

@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
@@ -111,6 +113,9 @@ class PacketCodecTest {
         assertEquals(new C2SPacket.CameraStream(false), PacketCodec.decodeC2S(hex("9215c2")));
         assertEquals(new C2SPacket.SetVirtualCamera(null), PacketCodec.decodeC2S(hex("9216c2")));
         assertEquals(new C2SPacket.SetVirtualCamera(POSE), PacketCodec.decodeC2S(hex("9916c3" + POSE_HEX)));
+        // extended 10-element packet with overrideActive = true / false
+        assertEquals(new C2SPacket.SetVirtualCamera(POSE, true), PacketCodec.decodeC2S(hex("9a16c3" + POSE_HEX + "c3")));
+        assertEquals(new C2SPacket.SetVirtualCamera(POSE, false), PacketCodec.decodeC2S(hex("9a16c3" + POSE_HEX + "c2")));
         // inactive with stale pose fields: the fields are ignored
         assertEquals(new C2SPacket.SetVirtualCamera(null), PacketCodec.decodeC2S(hex("9916c2" + POSE_HEX)));
         // integer encodings are accepted too: [0x16, true, 1, 64, -2, 90, -15, 0, 70]
@@ -124,10 +129,12 @@ class PacketCodecTest {
                 new C2SPacket.CameraStream(true),
                 new C2SPacket.SetVirtualCamera(null),
                 new C2SPacket.SetVirtualCamera(new CameraPose(-29_999_984.25, -64, 12345.678, -179.5f, 89.9f, 15f, 30f)),
+                new C2SPacket.SetVirtualCamera(POSE, true),
         }) {
             assertEquals(packet, PacketCodec.decodeC2S(PacketCodec.encodeC2S(packet)));
         }
         assertArrayEquals(hex("9916c3" + POSE_HEX), PacketCodec.encodeC2S(new C2SPacket.SetVirtualCamera(POSE)));
+        assertArrayEquals(hex("9a16c3" + POSE_HEX + "c3"), PacketCodec.encodeC2S(new C2SPacket.SetVirtualCamera(POSE, true)));
     }
 
     @Test
@@ -168,8 +175,12 @@ class PacketCodecTest {
         assertCode(Protocol.ERR_MALFORMED, "c1");
         // SET_HEAD_ROT with only 3 elements
         assertCode(Protocol.ERR_MALFORMED, "93100100");
-        // unknown target 9
-        assertCode(Protocol.ERR_MALFORMED, "9610010900000000");
+        // negative target (-1 = 0xFF in MessagePack fixint)
+        assertCode(Protocol.ERR_MALFORMED, "961001ff00000000");
+        // malformed UUID string target "bad"
+        assertCode(Protocol.ERR_MALFORMED, "961001a3626164000000");
+        // boolean target (true = 0xC3)
+        assertCode(Protocol.ERR_MALFORMED, "9213c3");
         // NaN angle
         assertCode(Protocol.ERR_MALFORMED, "96100100ca7fc000000000");
         // SET_MODEL with a path-traversal bbmodel id: [0x12, 0, "bbmodel:../x"]
@@ -219,5 +230,137 @@ class PacketCodecTest {
         assertEquals(ok, PacketCodec.decodeS2C(PacketCodec.encodeS2C(ok)));
         S2CPacket.ModelStatus bad = new S2CPacket.ModelStatus("dragon", false, "invalid .bbmodel: x");
         assertEquals(bad, PacketCodec.decodeS2C(PacketCodec.encodeS2C(bad)));
+    }
+
+    @Test
+    void stepCPacketsRoundTrip() throws ProtocolException {
+        byte[] png = new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47};
+        C2SPacket.UpdateTexture tex = (C2SPacket.UpdateTexture) PacketCodec.decodeC2S(
+                PacketCodec.encodeC2S(new C2SPacket.UpdateTexture("textures/entity/steve.png", png)));
+        assertEquals("textures/entity/steve.png", tex.textureId());
+        assertArrayEquals(png, tex.pngData());
+
+        C2SPacket.SetWorldEnv env = new C2SPacket.SetWorldEnv(true, 18000L, 2);
+        assertEquals(env, PacketCodec.decodeC2S(PacketCodec.encodeC2S(env)));
+
+        C2SPacket.ToggleShader sh = new C2SPacket.ToggleShader(true);
+        assertEquals(sh, PacketCodec.decodeC2S(PacketCodec.encodeC2S(sh)));
+
+        C2SPacket.StartExport ex = new C2SPacket.StartExport(1920, 1080, 60, 0, 240, "scene1", "mp4");
+        assertEquals(ex, PacketCodec.decodeC2S(PacketCodec.encodeC2S(ex)));
+
+        C2SPacket.SpawnActor spDefault = new C2SPacket.SpawnActor("bbmodel:test_skin_player", false, 0, 0, 0, 0);
+        assertEquals(spDefault, PacketCodec.decodeC2S(PacketCodec.encodeC2S(spDefault)));
+
+        C2SPacket.SpawnActor spAt = new C2SPacket.SpawnActor("player", true, 1.5, 64.0, -2.5, 90.0f);
+        assertEquals(spAt, PacketCodec.decodeC2S(PacketCodec.encodeC2S(spAt)));
+
+        C2SPacket.SetGizmoState gz = new C2SPacket.SetGizmoState(true, "right_arm", "head", 1, "Y", true);
+        assertEquals(gz, PacketCodec.decodeC2S(PacketCodec.encodeC2S(gz)));
+
+        C2SPacket.SetActorProps ap = new C2SPacket.SetActorProps(
+                Target.SELECTED, "textures/entity/steve.png", false, 0x80FF3366, 12, "walk");
+        assertEquals(ap, PacketCodec.decodeC2S(PacketCodec.encodeC2S(ap)));
+
+        C2SPacket.SetActorProps apWhite = new C2SPacket.SetActorProps(
+                Target.PLAYER, "", true, 0xFFFFFFFF, -1, "none");
+        assertEquals(apWhite, PacketCodec.decodeC2S(PacketCodec.encodeC2S(apWhite)));
+    }
+
+    @Test
+    void cameraStreamProfileRoundTripsAndClamps() throws ProtocolException {
+        // Default profile encodes as legacy 2-element packet [0x15, true]
+        byte[] legacy = PacketCodec.encodeC2S(new C2SPacket.CameraStream(true));
+        assertArrayEquals(hex("9215c3"), legacy);
+        assertEquals(new C2SPacket.CameraStream(true, 640, 360, 24, 75), PacketCodec.decodeC2S(legacy));
+
+        // Extended 6-element HD & vertical Shorts (1080x1920) profiles round-trip cleanly
+        C2SPacket.CameraStream hd = new C2SPacket.CameraStream(true, 1280, 720, 30, 85);
+        byte[] hdBytes = PacketCodec.encodeC2S(hd);
+        assertEquals(0x96, hdBytes[0] & 0xFF);
+        assertEquals(hd, PacketCodec.decodeC2S(hdBytes));
+
+        C2SPacket.CameraStream shorts = new C2SPacket.CameraStream(true, 1080, 1920, 30, 85);
+        assertEquals(shorts, PacketCodec.decodeC2S(PacketCodec.encodeC2S(shorts)));
+
+        // Out-of-range values clamp safely into protocol bounds (even dimensions)
+        C2SPacket.CameraStream clamped = (C2SPacket.CameraStream) PacketCodec.decodeC2S(
+                PacketCodec.encodeC2S(new C2SPacket.CameraStream(true, 9999, 101, 200, 10)));
+        assertEquals(new C2SPacket.CameraStream(true, 1920, 180, 60, 30), clamped);
+    }
+
+    // ---------------------------------------------------------------- v5 (multi-actor targets, transform, despawn)
+
+    static final UUID ACTOR_UUID = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+    static final String SET_ACTOR_TRANSFORM_SLOT2_HEX = "9b1f02"
+            + "cb3ff8000000000000" + "cb4050000000000000" + "cbc002000000000000"
+            + "ca42b40000" + "cac1700000" + "ca42340000"
+            + "ca3f800000" + "ca40000000" + "ca3f000000";
+
+    @Test
+    void multiActorTargetsAndLifecyclePacketsRoundTrip() throws ProtocolException {
+        Target slot2 = Target.ofSlot(2);
+        Target slot200 = Target.ofSlot(200);
+        Target slot70000 = Target.ofSlot(70000);
+        Target uuidTarget = Target.ofUuid(ACTOR_UUID);
+        Map<String, BoneTransform> bones = Map.of("head", BoneTransform.rotation(15, -30, 5));
+
+        for (C2SPacket packet : new C2SPacket[] {
+                new C2SPacket.SetBones(10, slot2, bones),
+                new C2SPacket.SetBones(11, slot200, bones),
+                new C2SPacket.SetBones(12, slot70000, bones),
+                new C2SPacket.SetBones(13, uuidTarget, bones),
+                new C2SPacket.SetHeadRot(14, uuidTarget, 10f, 20f, 30f),
+                new C2SPacket.SetModel(slot2, "bbmodel:hero_a"),
+                new C2SPacket.SetModel(uuidTarget, "player:Alex"),
+                new C2SPacket.ResetPose(slot2),
+                new C2SPacket.ResetPose(uuidTarget),
+                new C2SPacket.SetActorProps(slot2, "tex/a.png", true, 0xFF112233, 10, "walk"),
+                new C2SPacket.SetActorProps(uuidTarget, "", false, 0x80FFFFFF, -1, "idle"),
+                new C2SPacket.DespawnActor(slot2),
+                new C2SPacket.DespawnActor(uuidTarget),
+                new C2SPacket.SetActorTransform(slot2, 1.5, 64.0, -2.25, 90f, -15f, 45f, 1f, 2f, 0.5f),
+                new C2SPacket.SetActorTransform(uuidTarget, -12.5, 70.25, 33.75, 180f, 0f, 180f, 1.5f, 1.5f, 1.5f),
+                new C2SPacket.SpawnActor("bbmodel:hero_a", false, 0, 0, 0, 0, "actor-web-1"),
+                new C2SPacket.SpawnActor("bbmodel:hero_b", true, 5.5, 64.0, -3.5, 45f, "actor-web-2"),
+                new C2SPacket.SetGizmoState(true, "head", "", 0, "X", true, slot2),
+                new C2SPacket.SetGizmoState(true, "right_arm", "head", 1, "Y", false, uuidTarget),
+        }) {
+            assertEquals(packet, PacketCodec.decodeC2S(PacketCodec.encodeC2S(packet)));
+        }
+
+        // Golden vectors shared with web/src/protocol/packets.test.ts
+        assertArrayEquals(hex("921e02"), PacketCodec.encodeC2S(new C2SPacket.DespawnActor(slot2)));
+        assertEquals(new C2SPacket.DespawnActor(slot2), PacketCodec.decodeC2S(hex("921e02")));
+
+        C2SPacket.SetActorTransform goldenTf = new C2SPacket.SetActorTransform(
+                slot2, 1.5, 64.0, -2.25, 90f, -15f, 45f, 1f, 2f, 0.5f);
+        assertArrayEquals(hex(SET_ACTOR_TRANSFORM_SLOT2_HEX), PacketCodec.encodeC2S(goldenTf));
+        assertEquals(goldenTf, PacketCodec.decodeC2S(hex(SET_ACTOR_TRANSFORM_SLOT2_HEX)));
+
+        // S2C_ACTOR_SPAWNED and S2C_STATUS with multi-actor list
+        S2CPacket.ActorSpawned spawned = new S2CPacket.ActorSpawned(
+                "actor-web-1", ACTOR_UUID.toString(), 2, 10.5, 64.0, -4.25, 180f, "Studio Actor");
+        assertEquals(spawned, PacketCodec.decodeS2C(PacketCodec.encodeS2C(spawned)));
+
+        S2CPacket.Status statusWithActors = new S2CPacket.Status(
+                99, 60, 60, true, "Studio Actor",
+                new S2CPacket.Anchor(10.5, 64.0, -4.25, 180f),
+                List.of(
+                        new S2CPacket.ActorInfo(ACTOR_UUID.toString(), 2, 10.5, 64.0, -4.25, 180f, 0f, 180f, "Actor A"),
+                        new S2CPacket.ActorInfo("00000000-0000-0000-0000-0000000000b2", 3, -3.0, 65.0, 8.0, 90f, 5f, 90f, "Actor B")));
+        assertEquals(statusWithActors, PacketCodec.decodeS2C(PacketCodec.encodeS2C(statusWithActors)));
+    }
+
+    @Test
+    void rejectsOutOfRangeActorTransformScale() {
+        byte[] zeroScale = PacketCodec.encodeC2S(
+                new C2SPacket.SetActorTransform(Target.ofSlot(2), 0, 64, 0, 0, 0, 0, 0f, 1f, 1f));
+        assertEquals(Protocol.ERR_MALFORMED,
+                assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(zeroScale)).code());
+        byte[] hugeScale = PacketCodec.encodeC2S(
+                new C2SPacket.SetActorTransform(Target.ofSlot(2), 0, 64, 0, 0, 0, 0, 101f, 1f, 1f));
+        assertEquals(Protocol.ERR_MALFORMED,
+                assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(hugeScale)).code());
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decode } from '@msgpack/msgpack';
+import { decode, encode } from '@msgpack/msgpack';
 import {
   decodeS2C,
   encodeHello,
@@ -11,7 +11,18 @@ import {
   encodeUploadModel,
   encodeCameraStream,
   encodeSetVirtualCamera,
+  encodeUpdateTexture,
+  encodeSetWorldEnv,
+  encodeToggleShader,
+  encodeStartExport,
+  encodeSpawnActor,
+  encodeSetGizmoState,
+  encodeSetActorProps,
+  encodeDespawnActor,
+  encodeSetActorTransform,
+  encodeSetReplayConfig,
   IDENTITY_BONE,
+  PROTOCOL_VERSION,
   SET_VIRTUAL_CAMERA_SIZE,
   MODEL_ID,
   Target,
@@ -47,7 +58,7 @@ describe('C2S encoding', () => {
   });
 
   it('encodes HELLO, PING, SET_MODEL and RESET_POSE', () => {
-    expect(decode(encodeHello('web'))).toEqual([0x01, 4, 'web']);
+    expect(decode(encodeHello('web'))).toEqual([0x01, PROTOCOL_VERSION, 'web']);
     expect(decode(encodePing(1234.5))).toEqual([0x02, 1234.5]);
     expect(decode(encodeSetModel(Target.PLAYER, 'bbmodel:dragon'))).toEqual([0x12, 1, 'bbmodel:dragon']);
     expect(decode(encodeResetPose(Target.SELECTED))).toEqual([0x13, 0]);
@@ -70,6 +81,7 @@ describe('S2C decoding', () => {
       targetFound: true,
       targetDesc: '',
       anchor: null,
+      actors: [],
     });
   });
 
@@ -110,11 +122,23 @@ describe('camera packets (v4)', () => {
 
   it('encodes CAMERA_STREAM and SET_VIRTUAL_CAMERA like the golden vectors', () => {
     expect(hex(encodeCameraStream(true))).toBe('9215c3');
+    expect(hex(encodeCameraStream(true, { width: 640, height: 360, fps: 24, quality: 75 }))).toBe('9215c3');
     expect(hex(encodeCameraStream(false))).toBe('9215c2');
+    expect(decode(encodeCameraStream(true, { width: 1280, height: 720, fps: 30, quality: 85 }))).toEqual([
+      0x15,
+      true,
+      1280,
+      720,
+      30,
+      85,
+    ]);
     expect(hex(encodeSetVirtualCamera(null))).toBe('9216c2');
     const active = encodeSetVirtualCamera(POSE);
     expect(active.length).toBe(SET_VIRTUAL_CAMERA_SIZE);
     expect(hex(active)).toBe('9916c3' + POSE_HEX);
+    const overridden = encodeSetVirtualCamera(POSE, true);
+    expect(overridden.length).toBe(SET_VIRTUAL_CAMERA_SIZE + 1);
+    expect(hex(overridden)).toBe('9a16c3' + POSE_HEX + 'c3');
     // keeps world coordinates exact (float64), unlike the float32 bone values
     expect(decode(encodeSetVirtualCamera({ ...POSE, x: -29999984.123 }))).toEqual([0x16, true, -29999984.123, 64, -2.25, 90, -15, 0, 70]);
   });
@@ -130,5 +154,163 @@ describe('camera packets (v4)', () => {
     expect(status).toMatchObject({ type: 'status', anchor: { x: 10.5, y: 64, z: -3, bodyYaw: 90 } });
     expect(decodeS2C(unhex('97cc902a3c3bc3a0c0'))).toMatchObject({ type: 'status', anchor: null });
     expect(decodeS2C(unhex('96cc902a3c3bc3a0'))).toMatchObject({ type: 'status', anchor: null }); // v3 mod
+  });
+
+  it('encodes SET_REPLAY_CONFIG and decodes REPLAY_FRAME', () => {
+    expect(decode(encodeSetReplayConfig(3))).toEqual([0x20, 3]);
+    expect(decode(encodeSetReplayConfig(99))).toEqual([0x20, 15]);
+    expect(decode(encodeSetReplayConfig(-2))).toEqual([0x20, 0]);
+    const raw = encode([0x95, 12, 1.5, 64, -2.5, 90, -10, 0, 70, 1.5, 62.4, -2.5, 90, -10, 88, true, false]);
+    const decoded = decodeS2C(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer);
+    expect(decoded).toEqual({
+      type: 'replayFrame',
+      tickIndex: 12,
+      camera: { x: 1.5, y: 64, z: -2.5, yaw: 90, pitch: -10, roll: 0, fov: 70 },
+      playerX: 1.5,
+      playerY: 62.4,
+      playerZ: -2.5,
+      playerYaw: 90,
+      playerPitch: -10,
+      playerBodyYaw: 88,
+      sneaking: true,
+      sprinting: false,
+    });
+  });
+
+  it('encodes Step C packets (UPDATE_TEXTURE, SET_WORLD_ENV, TOGGLE_SHADER, START_EXPORT)', () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    expect(decode(encodeUpdateTexture('textures/entity/steve.png', png))).toEqual([
+      0x17,
+      'textures/entity/steve.png',
+      png,
+    ]);
+    expect(decode(encodeSetWorldEnv(true, 18000, 2))).toEqual([0x18, true, 18000, 2]);
+    expect(hex(encodeToggleShader(true))).toBe('9219c3');
+    expect(hex(encodeToggleShader(false))).toBe('9219c2');
+    expect(decode(encodeStartExport(1920, 1080, 60, 0, 240, 'scene1', 'mp4'))).toEqual([
+      0x1a,
+      1920,
+      1080,
+      60,
+      0,
+      240,
+      'scene1',
+      'mp4',
+    ]);
+    expect(decode(encodeSpawnActor('bbmodel:test_skin_player'))).toEqual([0x1b, 'bbmodel:test_skin_player', false]);
+    expect(decode(encodeSpawnActor('player', { x: 1.5, y: 64, z: -2.5, yaw: 90 }))).toEqual([
+      0x1b,
+      'player',
+      true,
+      1.5,
+      64,
+      -2.5,
+      90,
+    ]);
+    expect(decode(encodeSetGizmoState(true, 'right_arm', 'head', 'translate', 'Y', true))).toEqual([
+      0x1c,
+      true,
+      'right_arm',
+      'head',
+      1,
+      'Y',
+      true,
+    ]);
+    expect(decode(encodeSetActorProps(Target.SELECTED, 'textures/entity/steve.png', false, 0x80ff3366, 12, 'walk'))).toEqual([
+      0x1d,
+      Target.SELECTED,
+      'textures/entity/steve.png',
+      false,
+      0x80ff3366,
+      12,
+      'walk',
+    ]);
+    expect(decode(encodeSetActorProps(Target.PLAYER, '', true, 0xffffffff, -1, 'none'))).toEqual([
+      0x1d,
+      Target.PLAYER,
+      '',
+      true,
+      0xffffffff,
+      -1,
+      'none',
+    ]);
+  });
+});
+
+describe('multi-actor packets (v5)', () => {
+  const ACTOR_UUID = '123e4567-e89b-12d3-a456-426614174000';
+  // Matches PacketCodecTest.SET_ACTOR_TRANSFORM_SLOT2_HEX
+  const SET_ACTOR_TRANSFORM_SLOT2_HEX =
+    '9b1f02' +
+    'cb3ff8000000000000' + 'cb4050000000000000' + 'cbc002000000000000' +
+    'ca42b40000' + 'cac1700000' + 'ca42340000' +
+    'ca3f800000' + 'ca40000000' + 'ca3f000000';
+
+  it('encodes SET_BONES and SET_HEAD_ROT with integer actor slots and UUID strings', () => {
+    const head = { ...IDENTITY_BONE, rx: 15 };
+    expect(decode(encodeSetBones(10, 2, [['head', head]]))).toEqual([
+      0x11, 10, 2, [['head', 15, 0, 0, 0, 0, 0, 1, 1, 1]],
+    ]);
+    expect(decode(encodeSetBones(11, 200, [['head', head]]))).toEqual([
+      0x11, 11, 200, [['head', 15, 0, 0, 0, 0, 0, 1, 1, 1]],
+    ]);
+    expect(decode(encodeSetBones(12, 70000, [['head', head]]))).toEqual([
+      0x11, 12, 70000, [['head', 15, 0, 0, 0, 0, 0, 1, 1, 1]],
+    ]);
+    expect(decode(encodeSetBones(13, ACTOR_UUID, [['head', head]]))).toEqual([
+      0x11, 13, ACTOR_UUID, [['head', 15, 0, 0, 0, 0, 0, 1, 1, 1]],
+    ]);
+    expect(decode(encodeSetHeadRot(14, ACTOR_UUID, 10, 20, 30))).toEqual([0x10, 14, ACTOR_UUID, 10, 20, 30]);
+    expect(() => encodeSetBones(1, -1, [['head', head]])).toThrow(RangeError);
+    expect(() => encodeSetBones(1, 'not-a-uuid', [['head', head]])).toThrow(RangeError);
+  });
+
+  it('matches golden vectors for DESPAWN_ACTOR and SET_ACTOR_TRANSFORM shared with Java', () => {
+    expect(hex(encodeDespawnActor(2))).toBe('921e02');
+    expect(decode(encodeDespawnActor(ACTOR_UUID))).toEqual([0x1e, ACTOR_UUID]);
+
+    const tfFrame = encodeSetActorTransform(2, {
+      x: 1.5, y: 64, z: -2.25, yaw: 90, pitch: -15, bodyYaw: 45, scaleX: 1, scaleY: 2, scaleZ: 0.5,
+    });
+    expect(hex(tfFrame)).toBe(SET_ACTOR_TRANSFORM_SLOT2_HEX);
+    expect(decode(encodeSetActorTransform(ACTOR_UUID, {
+      x: 10, y: 65, z: -5, yaw: 180, pitch: 0, bodyYaw: 180, scaleX: 1, scaleY: 1, scaleZ: 1,
+    }))).toEqual([0x1f, ACTOR_UUID, 10, 65, -5, 180, 0, 180, 1, 1, 1]);
+  });
+
+  it('encodes SPAWN_ACTOR with clientActorId and SET_GIZMO_STATE with custom target', () => {
+    expect(decode(encodeSpawnActor('bbmodel:hero', undefined, 'actor-web-1'))).toEqual([
+      0x1b, 'bbmodel:hero', false, 0, 0, 0, 0, 'actor-web-1',
+    ]);
+    expect(decode(encodeSpawnActor('bbmodel:hero', { x: 2, y: 64, z: -3, yaw: 45 }, 'actor-web-2'))).toEqual([
+      0x1b, 'bbmodel:hero', true, 2, 64, -3, 45, 'actor-web-2',
+    ]);
+    expect(decode(encodeSetGizmoState(true, 'head', '', 'rotate', 'X', true, 2))).toEqual([
+      0x1c, true, 'head', '', 0, 'X', true, 2,
+    ]);
+  });
+
+  it('decodes S2C_ACTOR_SPAWNED and S2C_STATUS with multi-actor list', () => {
+    const spawned = decodeS2C(
+      new Uint8Array(
+        // [0x94, "actor-1", uuid, 2, 10.5, 64, -4.25, 180, "Studio Actor"]
+        unhex(
+          '99cc94a76163746f722d31d924' +
+            Array.from(new TextEncoder().encode(ACTOR_UUID), (b) => b.toString(16).padStart(2, '0')).join('') +
+            '02cb4025000000000000cb4050000000000000cbc011000000000000ca43340000ac53747564696f204163746f72',
+        ),
+      ),
+    );
+    expect(spawned).toEqual({
+      type: 'actorSpawned',
+      clientActorId: 'actor-1',
+      uuid: ACTOR_UUID,
+      actorId: 2,
+      x: 10.5,
+      y: 64,
+      z: -4.25,
+      bodyYaw: 180,
+      name: 'Studio Actor',
+    });
   });
 });
