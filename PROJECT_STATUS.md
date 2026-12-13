@@ -75,6 +75,8 @@
   - 검증: mod 테스트 63개(+4), web 테스트 72개(+3, 새 `BridgeClient.test.ts`는 수정 전 코드에서 3개 모두 실패 확인), `tsc`/`vite build`/`gradlew build` 통과. Playwright(headless Chromium + standalone 브릿지 + `vite preview`) 16항목: 업로드·자동 키·저장 안 됨 표시·beforeunload·길이/FPS 입력·Space로 사인파 해제 후 재생·키 버튼 DOM 유지·재생 60Hz·콘솔 오류 없음. 짧은 `uv` 모델 업로드 → "모드가 거부함 … IndexOutOfBoundsException" 표시, 연결 유지(소켓 1개)
   - [P2→완료] `UPLOAD_MODEL` 파싱을 Netty I/O 스레드 밖으로 이동: `BridgeServer`의 단일 데몬 스레드 `mcsb-model-parser`에서 파싱하고 그 스레드에서 `MODEL_STATUS` 전송(Netty가 이벤트 루프로 넘김). 대기 중인 업로드가 있으면 `SET_MODEL`도 같은 대기열 뒤에서 적용(업로드 → 모델 전환 순서 보장, 대기 작업 카운터는 작업 실행 후 감소하므로 뒤 패킷이 앞지르지 못함). 대기·파싱 동시 최대 4개, 초과 시 `MODEL_STATUS(ok=false)`. 서버 정지 시 `shutdownNow`. 테스트 +2(파싱 중 PING·SET_BONES 즉시 응답 + SET_MODEL은 업로드 후 적용 + 파서 스레드 이름 확인, 초과 업로드 거절) → mod 테스트 65개. 첫 테스트는 예전 동기 처리로 되돌리면 PING 타임아웃으로 실패함을 확인. standalone E2E 16항목 + 잘못된 `uv` 업로드 거절·연결 유지 재확인
   - 환경: 이 세션용 개인 클라우드 환경 `devcloud` 생성(maven.neoforged.net, maven.parchmentmc.org, Mojang 호스트 허용) → DevCloud에서 `./gradlew build` 가능
+  - [P0 수정] 64 KiB보다 큰 텍스처 PNG가 게임을 크래시시키던 문제: `NativeImage.read(byte[])`는 PNG를 LWJGL 스레드 스택(기본 64 KiB)에 복사해 `OutOfMemoryError: Out of stack space`를 던지는데, 기존 코드는 렌더 스레드에서 `IOException`만 잡았음. `read(InputStream)`(memAlloc)으로 교체. 실제 MC 1.21.1 `NativeImage`로 262 KB PNG가 byte[] 경로에서 OOM, 스트림 경로에서 워커 스레드 디코드 성공을 확인(스크래치 실행)
+  - [P2→완료] PNG 디코드와 텍스처 등록을 렌더 스레드 밖으로 이동(`BbModelLibrary`): 파일 읽기·파싱·`BbMesh.bake`·PNG 디코드는 `Util.backgroundExecutor()`, GPU 업로드(`new DynamicTexture` + 등록)는 GL 컨텍스트가 하나라 렌더 스레드에 남기되 `RenderFrameEvent.Post`에서 프레임당 2 ms 예산(최소 1장)으로 분산. 텍스처 위치를 버전(세대)별로 나눠 새 버전이 다 올라갈 때까지 이전 버전 유지 후 한 번에 교체·해제. 새 업로드/파일 수정이 진행 중인 로드를 대체하면 디코드된 이미지·올린 텍스처를 해제(`cancel()`은 쓰지 않음: 실행 중 작업 결과가 새기 때문). 첫 로드 중에는 휴머노이드로 깜빡이지 않고 그리지 않음(`isLoading`), 없는/깨진 모델은 기존처럼 휴머노이드 폴백. MC 비의존 `StagedUploads` + 테스트 5개 → mod 테스트 70개
 
 ## 2. 아직 해결되지 않은 이슈 및 버그
 - **2026-12-13 리뷰 요청 범위 중 저장소에 없는 기능**: `/desktop`(Tauri/Rust, 런처·모드/쉐이더/리소스팩 관리, Always on Top, 우클릭 메뉴), `.bobj` 모델, F7 리플레이 녹화/카운트다운, `C2S_SPAWN_ACTOR`(우클릭 레이캐스트 소환), `S2C_CAMERA_RELEASED`, 프로토콜 v5, Inspector/MultiActorSyncLoop(멀티 액터), Undo/Redo, 자동저장. 원격 저장소에는 `main`과 `feature/phase1-bridge-core`(Phase 4, v4)만 있음. 다른 PC에 푸시되지 않은 작업이 있다면 푸시 후 다시 리뷰 필요. `cargo test`는 Rust 크레이트가 없어 실행 불가
@@ -119,7 +121,7 @@
 1. **기능 범위 확인 (최우선)**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
 2. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
 3. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
-4. 게임 안에서 큰 모델(수 MiB, 텍스처 여러 장) 업로드 중 FPS·포즈 스트림이 끊기지 않는지 확인. 남는 병목은 렌더 스레드의 PNG 디코드·`DynamicTexture` 등록(`BbModelLibrary.install`)
+4. 게임 안에서 큰 모델(수 MiB, 512px 이상 텍스처 여러 장) 업로드·Blockbench 저장 중 FPS·포즈 스트림이 끊기지 않는지, 교체 순간 텍스처가 깜빡이지 않는지, 첫 로드 동안 엔티티가 잠깐 안 보였다가 나타나는지 확인. 4096px 텍스처 한 장은 업로드 자체가 2 ms 예산을 넘을 수 있음(그 경우 `glTexSubImage` 행 단위 분할 검토). `DynamicTexture`가 CPU 쪽 픽셀 사본을 계속 들고 있어 텍스처 메모리가 2배인 점도 필요하면 개선
 5. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
 6. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
 
@@ -132,7 +134,7 @@
 - 고빈도 포즈 동기화는 JSON 금지, MessagePack 바이너리 사용 / Phase 1-2 커스텀 모델은 `.bbmodel`만 지원 (`player` 스킨 모델은 사용자 요청으로 추가)
 - **싱글플레이(클라이언트) 전용.** 서버↔클라이언트 포즈 패킷, 서버 틱 로직, NBT 포즈 저장을 추가하지 말 것. 포즈의 원본은 `ClientPoseRegistry`(UUID 키)와 웹 타임라인
 - 공통(both-side) 코드는 엔티티 타입 등록만. 나머지 게임 코드는 `Dist.CLIENT` 전용 클래스에 둘 것
-- `net`/`protocol`/`pose`/`state` 패키지, `ClientPoseRegistry`, `ClientModelRegistry`, `client/bbmodel`의 `BbModel`/`BbModelParser`/`BbMesh`/`BbPose`는 MC에 의존하지 않게 유지 (JUnit과 standalone 브릿지에서 사용). GL/`DynamicTexture`/`PoseStack`은 `BbModelLibrary`와 `BbModelRenderer`에만
+- `net`/`protocol`/`pose`/`state` 패키지, `ClientPoseRegistry`, `ClientModelRegistry`, `client/bbmodel`의 `BbModel`/`BbModelParser`/`BbMesh`/`BbPose`/`StagedUploads`는 MC에 의존하지 않게 유지 (JUnit과 standalone 브릿지에서 사용). GL/`DynamicTexture`/`PoseStack`은 `BbModelLibrary`와 `BbModelRenderer`에만
 - Netty 스레드는 레지스트리(동시성 맵, 불변 `PoseState`)에만 쓰고 MC 객체는 건드리지 말 것
 - 추가 Netty 모듈은 MC 번들 버전(4.1.97.Final)과 맞추고 jarJar는 `strictly` + `prefer`로 고정
 - `.bbmodel` 좌표·행렬·UV 규칙은 `docs/bbmodel.md`가 정본. Java와 TS 구현은 항상 같이 바꾸고 `docs/fixtures/arm_rig.bbmodel` 골든 테스트로 일치를 확인할 것

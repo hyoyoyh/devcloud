@@ -61,6 +61,9 @@ public class StudioHumanoidRenderer<T extends LivingEntity> extends LivingEntity
                 StudioRenderHooks.markRendered(entity.getUUID(), pose);
                 return;
             }
+            if (BbModelLibrary.isLoading(bbmodelId)) {
+                return; // first version still decoding/uploading: draw nothing rather than flash the humanoid
+            }
         }
 
         currentSkin = SkinResolver.skinFor(entity, modelId);
