@@ -174,7 +174,32 @@ describe('camera packets (v4)', () => {
       playerBodyYaw: 88,
       sneaking: true,
       sprinting: false,
+      bones: {},
     });
+  });
+
+  it('decodes REPLAY_FRAME limb pose', () => {
+    // Bytes from the mod (PacketCodecTest.replayFrameCarriesLimbPoseAsTrailingField)
+    const bytes =
+      'dc0012cc9507cb3ff8000000000000cb4050000000000000cbc002000000000000ca42b40000cac1700000ca00000000ca428c0000' +
+      'cb4025000000000000cb4050000000000000cbc008000000000000ca42b40000ca41200000ca42a00000c3c29297a972696768745f' +
+      '61726dcac2360000ca00000000ca40a00000ca00000000cac04ccccdca0000000097a86c6566745f6c6567ca41f00000ca00000000' +
+      'ca00000000ca00000000ca3e4ccccdca40800000';
+    const frame = decodeS2C(unhex(bytes));
+    if (frame.type !== 'replayFrame') throw new Error(frame.type);
+    expect(frame.tickIndex).toBe(7);
+    expect(frame.sneaking).toBe(true);
+    expect(Object.keys(frame.bones)).toEqual(['right_arm', 'left_leg']);
+    expect(frame.bones.right_arm.rx).toBe(-45.5);
+    expect(frame.bones.right_arm.rz).toBe(5);
+    expect(frame.bones.right_arm.py).toBeCloseTo(-3.2, 5);
+    expect(frame.bones.left_leg).toMatchObject({ rx: 30, pz: 4 });
+    expect(frame.bones.left_leg.py).toBeCloseTo(0.2, 5);
+    // nil 18th element = no limb pose; a malformed bone is rejected
+    const nil = encode([0x95, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 0, 0, 0, false, false, null]);
+    expect(decodeS2C(nil.slice().buffer as ArrayBuffer)).toMatchObject({ bones: {} });
+    const bad = encode([0x95, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 0, 0, 0, false, false, [['head', 1, 2]]]);
+    expect(() => decodeS2C(bad.slice().buffer as ArrayBuffer)).toThrow();
   });
 
   it('encodes Step C packets (UPDATE_TEXTURE, SET_WORLD_ENV, TOGGLE_SHADER, START_EXPORT)', () => {

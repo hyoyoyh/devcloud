@@ -1,5 +1,7 @@
 package com.mcstudio.bridge.client.camera;
 
+import java.util.Map;
+
 import org.lwjgl.glfw.GLFW;
 
 import com.mcstudio.bridge.McStudioBridge;
@@ -26,7 +28,8 @@ import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
  * In-game capture hotkeys (rebindable under Controls):
  * - F9: sends a single camera snapshot keyframe to the dashboard at the current playhead.
  * - F7: starts/stops Replay Recording — configurable countdown (default 3s), then sends a keyframe every tick (20Hz)
- *       containing both main camera pose and local player transform until F7 is pressed again.
+ *       containing the main camera pose, the local player transform and its vanilla limb angles
+ *       ({@link ReplayLimbSampler}) until F7 is pressed again.
  */
 @EventBusSubscriber(modid = McStudioBridge.MODID, value = Dist.CLIENT)
 public final class CameraSnapshotKey {
@@ -85,7 +88,8 @@ public final class CameraSnapshotKey {
                 p.getXRot(),
                 Mth.wrapDegrees(p.yBodyRot),
                 p.isCrouching(),
-                p.isSprinting());
+                p.isSprinting(),
+                tickIndex >= 0 ? ReplayLimbSampler.sample(p) : Map.of());
     }
 
     private static void toggleReplay(Minecraft mc) {

@@ -86,14 +86,16 @@ export function useMultiActorSyncLoop(
   activeActorId: string,
   frame: number,
   connected: boolean,
+  /** Actor forced invisible in game (the one an F7 replay take is recording into). */
+  hiddenActorId: string | null = null,
 ): SeedTransformFn {
   const lastPropsRef = useRef<Map<string, { target: Target; props: ActorRuntimeProps }>>(new Map());
   const lastTransformRef = useRef<Map<string, { target: Target; transform: ActorTransformPayload }>>(new Map());
-  const latest = useRef({ actors, activeActorId, frame });
-  latest.current = { actors, activeActorId, frame };
+  const latest = useRef({ actors, activeActorId, frame, hiddenActorId });
+  latest.current = { actors, activeActorId, frame, hiddenActorId };
 
   const syncAll = (force: boolean) => {
-    const { actors: list, activeActorId: activeId, frame: f } = latest.current;
+    const { actors: list, activeActorId: activeId, frame: f, hiddenActorId: hiddenId } = latest.current;
     const active = list.find((a) => a.id === activeId) ?? list[0];
     const ordered = active ? [active, ...list.filter((a) => a.id !== active.id)] : [...list];
     const claimedTargets = new Set<string>();
@@ -113,7 +115,8 @@ export function useMultiActorSyncLoop(
       if (claimedTargets.has(targetKey)) continue;
       claimedTargets.add(targetKey);
 
-      const props = evaluateActorRuntimeProps(actor, f);
+      const evaluated = evaluateActorRuntimeProps(actor, f);
+      const props = actor.id === hiddenId ? { ...evaluated, visible: false } : evaluated;
       const prevProps = lastPropsRef.current.get(actor.id);
       if (force || !prevProps || prevProps.target !== target || !sameActorRuntimeProps(prevProps.props, props)) {
         if (
@@ -152,7 +155,7 @@ export function useMultiActorSyncLoop(
       return;
     }
     syncAll(false);
-  }, [client, connected, actors, activeActorId, frame]);
+  }, [client, connected, actors, activeActorId, frame, hiddenActorId]);
 
   return (actorId: string, target: Target, transform: ActorTransformPayload) => {
     lastTransformRef.current.set(actorId, { target, transform });

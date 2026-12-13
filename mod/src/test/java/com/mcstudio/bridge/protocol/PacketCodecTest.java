@@ -363,4 +363,37 @@ class PacketCodecTest {
         assertEquals(Protocol.ERR_MALFORMED,
                 assertThrows(ProtocolException.class, () -> PacketCodec.decodeC2S(hugeScale)).code());
     }
+
+    @Test
+    void replayFrameCarriesLimbPoseAsTrailingField() throws ProtocolException {
+        CameraPose cam = new CameraPose(1.5, 64, -2.25, 90f, -15f, 0f, 70f);
+        S2CPacket.ReplayFrame plain = new S2CPacket.ReplayFrame(0, cam, 10.5, 64, -3, 90f, 10f, 80f, false, true);
+        byte[] plainBytes = PacketCodec.encodeS2C(plain);
+        assertEquals(17, plainBytes[2], "no limb pose keeps the 17-element layout");
+        assertEquals(plain, PacketCodec.decodeS2C(plainBytes));
+
+        Map<String, BoneTransform> bones = new LinkedHashMap<>();
+        bones.put("right_arm", new BoneTransform(-45.5f, 0f, 5f, 0f, -3.2f, 0f, 1, 1, 1));
+        bones.put("left_leg", new BoneTransform(30f, 0f, 0f, 0f, 0.2f, 4f, 1, 1, 1));
+        S2CPacket.ReplayFrame posed = new S2CPacket.ReplayFrame(7, cam, 10.5, 64, -3, 90f, 10f, 80f, true, false,
+                bones);
+        byte[] posedBytes = PacketCodec.encodeS2C(posed);
+        assertEquals(18, posedBytes[2]);
+        S2CPacket.ReplayFrame decoded = (S2CPacket.ReplayFrame) PacketCodec.decodeS2C(posedBytes);
+        assertEquals(posed, decoded);
+        assertEquals(List.of("right_arm", "left_leg"), List.copyOf(decoded.bones().keySet()));
+        // Same bytes as web/src/protocol/packets.test.ts ("decodes REPLAY_FRAME limb pose")
+        assertEquals(REPLAY_FRAME_BONES_HEX, HexFormat.of().formatHex(posedBytes));
+
+        // A nil 18th element is accepted as "no limb pose".
+        byte[] withNil = java.util.Arrays.copyOf(plainBytes, plainBytes.length + 1);
+        withNil[2] = 18;
+        withNil[withNil.length - 1] = (byte) 0xc0;
+        assertEquals(plain, PacketCodec.decodeS2C(withNil));
+    }
+
+    private static final String REPLAY_FRAME_BONES_HEX = "dc0012cc9507cb3ff8000000000000cb4050000000000000cbc002000000000000ca42b40000cac1700000ca00000000"
+            + "ca428c0000cb4025000000000000cb4050000000000000cbc008000000000000ca42b40000ca41200000ca42a00000c3"
+            + "c29297a972696768745f61726dcac2360000ca00000000ca40a00000ca00000000cac04ccccdca0000000097a86c6566"
+            + "745f6c6567ca41f00000ca00000000ca00000000ca00000000ca3e4ccccdca40800000";
 }

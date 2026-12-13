@@ -92,6 +92,7 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 | `0x1D` | SET_ACTOR_PROPS | `[0x1D, target, textureId:str, visible:bool, colorArgb:u32, lighting:int, actionClip:str]` | BBS 런타임 속성 트랙 동기화 (`lighting`: `-1` 또는 `0..15`) |
 | `0x1E` | DESPAWN_ACTOR | `[0x1E, target]` | v5: 대상 `StudioActorEntity`를 내장 서버에서 즉시 `discard()`하고 포즈·슬롯 매핑 정리 (로컬 플레이어 보호) |
 | `0x1F` | SET_ACTOR_TRANSFORM | `[0x1F, target, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, bodyYaw:f32, scaleX:f32, scaleY:f32, scaleZ:f32]` | v5: 액터 월드 위치/회전(`StudioActorEntity` 이동) 및 렌더 `PoseStack` 비균일 스케일(`0.01..100`) 동기화 |
+| `0x20` | SET_REPLAY_CONFIG | `[0x20, countdownSeconds:uint]` | F7 리플레이 녹화 카운트다운(0..15초, 기본 3). 연결될 때와 설정을 바꿀 때 전송 |
 
 > **`UPDATE_BONE_POSE`** 는 `SET_BONES`(`0x11`)의 다른 이름입니다. 부분 업데이트·60Hz·float32 고정 레이아웃이 이미 이 패킷이므로 별도 패킷을 만들지 않았습니다.
 > 웹은 한 번에 64개를 넘는 본을 여러 패킷으로 나눠 보냅니다.
@@ -169,6 +170,8 @@ SET_HEAD_ROT (seq=8000, target=0, 45/−90/0):
 | `0x92` | VIDEO_FRAME | `[0x92, frameId:uint32, width:uint16, height:uint16, mode:uint8, jpeg:bin]` | v4: 640×360, 24fps, JPEG 75%. `CAMERA_STREAM(true)` 구독 연결에만 전송. `mode`: `0` WORLD, `1` MIRROR, `2` MIRROR_SHADER(Iris), `3` MIRROR_FABULOUS, `4` MIRROR_FALLBACK |
 | `0x93` | CAMERA_SNAPSHOT | `[0x93, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32]` | v4: 인게임에서 F9를 누른 순간의 메인 카메라 좌표·회전·FOV |
 | `0x94` | ACTOR_SPAWNED | `[0x94, clientActorId:str, uuid:str, actorId:uint32, x:f64, y:f64, z:f64, bodyYaw:f32, name:str]` | v5: `StudioActorEntity` 스폰 직후 웹 액터 ID·UUID·슬롯 ID·스냅 좌표 회신 |
+| `0x95` | REPLAY_FRAME | `[0x95, tickIndex:int, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32, px:f64, py:f64, pz:f64, yaw:f32, pitch:f32, bodyYaw:f32, sneaking:bool, sprinting:bool, bones?]` | F7 녹화 중 매 클라이언트 틱(20Hz) 1개, 종료 시 `tickIndex=-1` 1개. 카메라 포즈 + 로컬 플레이어 위치·회전·상태. `bones`(18번째, 생략 또는 `nil` 가능)는 `[[name:str, rx:f32, ry:f32, rz:f32, px:f32, py:f32, pz:f32], ...]`: 바닐라 플레이어 애니메이션(`setupAnim`)의 `head, body, right_arm, left_arm, right_leg, left_leg` 포즈. `HumanoidPoser` 규칙(레스트 기준 도, 위치는 픽셀·Y 위)이라 `player` 액터에는 그대로, `.bbmodel` 액터에는 웹이 Blockbench 공간으로 변환해 키로 넣음 |
+| `0x96` | CAMERA_RELEASED | `[0x96]` | 인게임 키 입력으로 메인 카메라 오버라이드가 풀렸음을 알림 |
 | `0xFF` | ERROR | `[0xFF, code:uint16, msg:str]` | |
 
 - `rxHz`: 직전 1초 동안 받은 SET_BONES/SET_HEAD_ROT 개수

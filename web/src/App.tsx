@@ -90,8 +90,13 @@ import {
   hasTransformKeyframes,
   moveBbsKey,
   patchActorBbs,
-  setBbsKey,
 } from './studio/bbsEvaluator';
+import {
+  applyReplayFrameToActor,
+  loadReplayFixedBones,
+  replayTickToFrame,
+  saveReplayFixedBones,
+} from './studio/replay';
 import {
   loadShortcutMap,
   matchShortcutEvent,
@@ -237,6 +242,17 @@ export default function App() {
   const replayRecCountRef = useRef(0);
   const replayCountdownRef = useRef(replayCountdownSec);
   replayCountdownRef.current = replayCountdownSec;
+  // F7 "Fix": parts whose angles are not recorded (they keep their current keys / pose).
+  const [replayFixedBones, setReplayFixedBones] = useState<Set<string>>(() => loadReplayFixedBones());
+  const replayFixedRef = useRef(replayFixedBones);
+  replayFixedRef.current = replayFixedBones;
+  const handleReplayFixedBonesChange = useCallback((next: Set<string>) => {
+    setReplayFixedBones(next);
+    saveReplayFixedBones(next);
+  }, []);
+  // Actor that an F7 take is being written into: hidden in game while recording (the player is the performer).
+  const [replayActorId, setReplayActorId] = useState<string | null>(null);
+  const replayActorRef = useRef<string | null>(null);
   const [libraryLaunch, setLibraryLaunch] = useState<{
     form: FormNode | null;
     openEditor: boolean;
@@ -417,6 +433,7 @@ export default function App() {
     playing: false,
     frame: 0,
     timelineLength: timeline.length,
+    fps: timeline.fps,
     activeClipStart: activeClip.startFrame,
     activeClipDuration: activeClip.duration,
     editorMode: editorMode as EditorMode,
@@ -428,6 +445,7 @@ export default function App() {
   live.current.actors = studio.actors;
   live.current.actorFiles = actorFiles;
   live.current.timelineLength = timeline.length;
+  live.current.fps = timeline.fps;
   live.current.activeClipStart = activeClip.startFrame;
   live.current.activeClipDuration = activeClip.duration;
   live.current.editorMode = editorMode;
@@ -461,7 +479,14 @@ export default function App() {
     player.stepFrame,
     (p) => setPose(p, false),
   );
-  const seedActorTransform = useMultiActorSyncLoop(client, studio.actors, activeActor.id, player.frame, connected);
+  const seedActorTransform = useMultiActorSyncLoop(
+    client,
+    studio.actors,
+    activeActor.id,
+    player.frame,
+    connected,
+    replayActorId,
+  );
   const seedActorTransformRef = useRef(seedActorTransform);
   seedActorTransformRef.current = seedActorTransform;
 
@@ -622,12 +647,23 @@ export default function App() {
     }
   }, [client, connected, replayCountdownSec]);
 
-  // F7 in-game Replay Recording: per-tick keyframe ingestion (Camera mode -> camera keys, Model mode -> actor transform keys)
+  // A dropped connection ends the take: never leave the actor hidden or the REC badge up.
+  useEffect(() => {
+    if (connected) return;
+    replayActorRef.current = null;
+    setReplayActorId(null);
+    setReplayRecTicks(null);
+  }, [connected]);
+
+  // F7 in-game Replay Recording: per-tick keyframe ingestion (Camera mode -> camera keys, Model mode -> the actor
+  // active at the first tick takes the player's position, rotation and limb angles; it stays hidden until F7 stops).
   useEffect(
     () =>
       client.onReplayFrame((rf) => {
         if (rf.tickIndex < 0) {
           const total = replayRecCountRef.current;
+          replayActorRef.current = null;
+          setReplayActorId(null);
           setReplayRecTicks(null);
           if (total > 0) {
             setProjectMessage({ ok: true, text: `F7 리플레이 녹화 완료 (${total}틱 저장)` });
@@ -637,12 +673,15 @@ export default function App() {
         if (rf.tickIndex === 0) {
           replayStartFrameRef.current = Math.round(live.current.frame);
           replayRecCountRef.current = 0;
+          replayActorRef.current = live.current.editorMode === 'camera' ? null : activeActorRef.current.id;
+          setReplayActorId(replayActorRef.current);
         }
-        const targetFrame = replayStartFrameRef.current + rf.tickIndex;
+        const targetFrame = replayTickToFrame(replayStartFrameRef.current, rf.tickIndex, live.current.fps);
         replayRecCountRef.current = rf.tickIndex + 1;
         setReplayRecTicks(rf.tickIndex + 1);
 
-        if (live.current.editorMode === 'camera') {
+        const actorId = replayActorRef.current;
+        if (actorId === null) {
           mutateStudio(
             (s) =>
               updateActiveCameraClip(s, (c) => {
@@ -664,25 +703,20 @@ export default function App() {
             'f7-replay-record',
           );
         } else {
+          const file = live.current.actorFiles[actorId];
+          const modelBones = file ? new Set(boneNames(file.model.root)) : null;
           mutateStudio(
-            (s) =>
-              updateActiveActor(s, (a) => {
-                let next: Actor = {
-                  ...a,
-                  hasWorldTransform: true,
-                  poseTracks:
-                    targetFrame > a.poseTracks.length ? setLength(a.poseTracks, targetFrame) : a.poseTracks,
-                };
-                next = setBbsKey(next, 'x', targetFrame, Number(rf.playerX.toFixed(3)));
-                next = setBbsKey(next, 'y', targetFrame, Number(rf.playerY.toFixed(3)));
-                next = setBbsKey(next, 'z', targetFrame, Number(rf.playerZ.toFixed(3)));
-                next = setBbsKey(next, 'yaw', targetFrame, Number(rf.playerYaw.toFixed(2)));
-                next = setBbsKey(next, 'pitch', targetFrame, Number(rf.playerPitch.toFixed(2)));
-                next = setBbsKey(next, 'body_yaw', targetFrame, Number(rf.playerBodyYaw.toFixed(2)));
-                next = setBbsKey(next, 'sneaking', targetFrame, rf.sneaking);
-                next = setBbsKey(next, 'sprinting', targetFrame, rf.sprinting);
-                return next;
-              }),
+            (s) => ({
+              ...s,
+              actors: s.actors.map((a) =>
+                a.id === actorId
+                  ? applyReplayFrameToActor(a, targetFrame, rf, {
+                      fixed: replayFixedRef.current,
+                      modelBones: a.form.modelType === 'bbmodel' ? modelBones : null,
+                    })
+                  : a,
+              ),
+            }),
             'F7 리플레이 액터 녹화',
             true,
             'f7-replay-record',
@@ -2488,6 +2522,8 @@ export default function App() {
             onChangeStreamPreset={handleStreamPresetChange}
             replayCountdownSec={replayCountdownSec}
             onChangeReplayCountdownSec={handleReplayCountdownChange}
+            replayFixedBones={replayFixedBones}
+            onChangeReplayFixedBones={handleReplayFixedBonesChange}
             pipWindowOpen={pipWindowOpen}
             alwaysOnTop={alwaysOnTop}
             pipAlwaysOnTop={pipAlwaysOnTop}

@@ -139,10 +139,25 @@
   - 숨은 창 생성을 타이틀 화면으로 앞당김: `RenderFrameEvent.Post`에서 `TitleScreen`이 보이고 로딩 오버레이가 끝난 첫 프레임에 `GlTextureWorker` 시작. 타이틀 화면을 거치지 않는 경우(퀵 플레이로 바로 월드 진입, 메뉴를 바꾸는 모드)는 기존처럼 첫 모델 로드 때 시작. `-Dmcsb.sharedGlUpload=false`면 만들지 않음
   - 숨은 창이 작업 표시줄·Alt+Tab에 안 뜨게 보강(`GlTextureWorker.keepOffTaskbar`): 원래 `GLFW_VISIBLE=false`로 한 번도 표시되지 않음(작업 표시줄은 표시된 창만 나열). 추가로 생성 직후 보이는 상태면 다시 숨기고, Windows에서는 `WS_EX_TOOLWINDOW` 추가·`WS_EX_APPWINDOW` 제거(LWJGL `User32`, 실패 시 무시) → 표시되더라도 작업 표시줄·Alt+Tab에 나오지 않음. Xvfb에서 `xwininfo`로 숨은 창 `IsUnMapped`, 메인 창 `IsViewable` 확인. Windows 쪽은 이 환경에서 실행 불가(컴파일만 확인)
   - Alt+Tab·작업 보기 숨김 확인: Linux는 Xvfb + openbox(EWMH 창 관리자)에서 Alt+Tab 전환기·작업 표시줄이 읽는 `_NET_CLIENT_LIST`에 메인 창만 있고 숨은 창은 없음을 확인. 대조 실험으로 숨은 창을 강제로 표시하면 목록에 나타나고 `keepOffTaskbar()` 후 다시 사라짐(검사가 실제로 잡아낸다는 증거). 단 Linux에서는 '표시되지 않음'만이 보호 수단(EWMH skip-taskbar 힌트는 LWJGL 3.3.3에 `XChangeProperty`가 없어 미적용). Windows는 사용자 PC(DESKTOP-GV5IK2M) 폴더가 클라우드 세션에 제공되지 않아 직접 실행 불가 → `mod/tools/check-upload-window.ps1` 추가: java/javaw의 최상위 창을 열거해 작업 표시줄·Alt+Tab·작업 보기 규칙(보임 && 클로킹 아님 && (WS_EX_APPWINDOW || (소유자 없음 && !WS_EX_TOOLWINDOW)), Alt+Tab은 WS_EX_NOACTIVATE 제외)을 적용하고, 메인 창이 목록에 있어야 하는 대조 검사 포함(종료 코드 0 PASS/1 FAIL/2 확인 불가). pwsh 7.4로 구문·C# 컴파일 확인, 판정 로직은 가짜 창 5가지로 PASS/FAIL/대조 실패 확인
+- **2026-12-13 PC 작업 병합 + F7 리플레이 녹화 팔다리 각도** (브랜치 `claude/trusting-mayer-pz86ez`)
+  - PC에서 푸시한 `feature/phase1-bridge-core`(`bb15ec1`: UI 개편, Tauri 데스크톱·런처, `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5)를 이 브랜치에 병합. 충돌: `BridgeServer`는 양쪽(모델 업로드 전용 스레드 + 스트림 프로필 병합) 유지, `PoseState.withSeq`에 props/transform 인자 보완. 웹 충돌 파일(`App.tsx`, `Timeline.tsx`, `ProjectBar.tsx`, `CameraPip.tsx`, `styles.css`)은 푸시된 버전 그대로 사용, `BridgeClient.ts`는 푸시된 구조에 이전 수정(적체 드롭 집계 1초 단위, WELCOME 전까지 lastError 유지, 교체된 소켓 이벤트 무시)만 다시 적용
+  - **F7 팔다리 각도 녹화(사용자 보고 버그 수정)**: 이전에는 위치·회전만 기록돼 모델의 팔다리가 가만히 있었음
+    - 모드: `ReplayLimbSampler`가 렌더링하지 않는 전용 `PlayerModel`에 바닐라 애니메이션(`prepareMobModel` + `setupAnim`, 입력값은 `LivingEntityRenderer`/`PlayerRenderer`와 동일, 팔 포즈는 Mixin 인보커 `PlayerRendererInvoker`로 바닐라 `getArmPose` 호출)을 매 틱 돌려 `head, body, right_arm, left_arm, right_leg, left_leg`의 레스트 대비 회전·위치를 읽음(1인칭에서도 동작, 자체 수학 없음). `REPLAY_FRAME` 18번째 필드 `bones`로 전송(뒤에 추가라 하위 호환, 버전 유지)
+    - 웹: `studio/replay.ts`의 `applyReplayFrameToActor`가 위치·회전 BBS 키와 함께 6개 부위 본 키를 넣음. `player` 액터는 그대로, `.bbmodel`/`.bobj` 액터는 `convertHumanoidBoneSpace`로 Blockbench 공간 변환 후 모델에 있는 본만
+    - **Fix**: 설정 > F7 리플레이에 부위별 Fix 토글(머리·몸통·양팔·양다리, localStorage 저장). Fix 부위는 키를 만들지 않아 기존 포즈/키 유지(위치·회전은 항상 기록)
+    - **녹화 중 선택 모델 숨김**: 첫 틱에 활성 액터를 녹화 대상으로 고정하고, 종료(또는 연결 끊김)까지 `useMultiActorSyncLoop`가 그 액터의 `visible`을 false로 보냄. 녹화 도중 활성 액터를 바꿔도 처음 액터에 계속 기록
+    - 틱→프레임 변환 수정: 20Hz 틱을 타임라인 fps로 환산(`replayTickToFrame`). 이전에는 틱 번호를 그대로 프레임으로 써서 30fps 타임라인에서 1.5배 빠르게 재생됨
+    - `docs/protocol.md`에 `SET_REPLAY_CONFIG`(0x20)·`REPLAY_FRAME`(0x95)·`CAMERA_RELEASED`(0x96) 문서화
+    - 검증: mod JUnit 전체 통과(새 `replayFrameCarriesLimbPoseAsTrailingField`, Java↔TS 공용 골든 바이트), web Vitest 144개 통과(새 `replay.test.ts` 6개, `packets.test.ts` 1개), `tsc -b` 통과. 게임 안 동작은 GUI가 없어 미검증
 
 ## 2. 아직 해결되지 않은 이슈 및 버그
-- **2026-12-13 리뷰 요청 범위 중 저장소에 없는 기능**: `/desktop`(Tauri/Rust, 런처·모드/쉐이더/리소스팩 관리, Always on Top, 우클릭 메뉴), `.bobj` 모델, F7 리플레이 녹화/카운트다운, `C2S_SPAWN_ACTOR`(우클릭 레이캐스트 소환), `S2C_CAMERA_RELEASED`, 프로토콜 v5, Inspector/MultiActorSyncLoop(멀티 액터), Undo/Redo, 자동저장. 원격 저장소에는 `main`과 `feature/phase1-bridge-core`(Phase 4, v4)만 있음. 다른 PC에 푸시되지 않은 작업이 있다면 푸시 후 다시 리뷰 필요. `cargo test`는 Rust 크레이트가 없어 실행 불가
-- **F7 리플레이 녹화 버그 (사용자 보고, 2026-12-13, 코드가 PC에만 있어 미수정)**: 녹화 시 선택한 모델이 플레이어의 위치만 따라오고 팔다리는 가만히 있음. 기대 동작: 녹화 중에는 선택한 모델을 숨기고, 그 모델이 플레이어의 모든 키프레임(위치, 몸통/머리 각도, 팔다리 각도)을 가져가야 함. Fix로 지정한 부위만 팔다리 각도를 녹화하지 않음. 사용자가 PC 코드를 푸시하면 수정 예정
+- **F7 리플레이 팔다리 녹화 한계 (게임 안 미검증)**
+  - 실제 게임에서 팔다리 키가 들어가고 재생 시 모델이 같은 동작을 하는지, 녹화 중 선택 모델이 숨겨지는지, Mixin 인보커(`PlayerRendererInvoker`)가 적용되는지 확인 필요(실패하면 로그 경고 후 손에 든 아이템 기본 포즈로 대체)
+  - `.bbmodel`/`.bobj` 액터는 본 이름이 `head, body, right_arm, left_arm, right_leg, left_leg`인 휴머노이드만 팔다리가 따라옴(다른 이름은 건너뜀, 이름 매핑 UI 없음). 피벗이 바닐라와 다르면 위치 오프셋(웅크리기)이 어긋날 수 있음
+  - 녹화 대상 표시는 첫 틱부터라 카운트다운 동안에는 모델이 보임(모드가 카운트다운 시작을 알리지 않음)
+  - 20틱 기록을 30fps 등에 반올림해 넣으므로 키 간격이 1~2프레임으로 고르지 않음(보간으로 메워짐)
+  - 망토·엘리트라 날개짓, 아이템 사용 중 손 흔들림 같은 렌더 레이어 동작은 기록되지 않음(본 6개만)
+- **병합으로 사라진 이전 웹 수정**: 푸시된 `App.tsx`/`Timeline.tsx`/`ProjectBar.tsx`를 그대로 써서, 이 브랜치의 이전 웹 수정 중 "저장 안 됨" 표시·새로고침 경고, 타임라인 숫자 입력(지우는 중 길이 1로 바뀌는 문제), 재생 중 키 버튼 메모이즈, Space/←/→가 사인파 테스트를 끄는 처리는 빠짐. 새 UI(자동저장·Undo)에서 여전히 필요한지 확인 후 다시 적용
 - 리뷰에서 찾았지만 고치지 않은 항목(P2)
   - `ClientModelRegistry`는 서로 다른 id 32개를 올리면 게임 재시작 전까지 새 업로드를 거부(축출 없음, 의도된 메모리 상한). 웹에는 거부 메시지가 표시됨
   - 대상(SELECTED/PLAYER)을 바꿔도 불러온 bbmodel이 새 대상에 자동 적용되지 않음("선택한 대상에 적용" 버튼 필요)
@@ -175,12 +190,12 @@
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. **실환경 종합 검증 (셰이더 + 테스트 스킨 `.bbmodel` + 인게임 AR 관절 조작 + 영상 익스포트)**: 최신 `mod/build/libs/mcstudio_bridge-0.1.0.jar` 적용 후 `web` 실행 → 연결 즉시 `test_skin_player.bbmodel` 자동 업로드 확인 → Iris 셰이더 켠 상태에서 `540p`/`720p` 인게임 화면 스트리밍, Orbit/Fly 카메라 조작, 모델 에디터 관절 직접 클릭/기즈모/IK 조작, `격리 3D` 및 별도 모델 창 기즈모 편집, `ExportModal`(`mp4` / `png_seq`) 출력 확인
-3. **Phase 3 (C) 인게임 F8 모션 녹화**: 모드는 키 입력(`Dist.CLIENT`)과 프레임 캡처만, 수학 금지 → 프로토콜 확장(`Protocol.VERSION` 5) → 웹에서 수신해 타임라인 트랙으로 변환
-3. `./gradlew build` 결과 jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 `jarJar`(netty-codec-http, msgpack-core) 로드 확인
-4. 검증이 끝나면 `feature/phase1-bridge-core` → `main` PR
-5. **Tauri 데스크톱 실환경 확인**: `npm --prefix desktop run dev`로 Tauri 데스크톱 창·PIP 오버레이·글로벌 단축키·파일 감시·모드 `.jar` 도우미 실동작 검증 및 필요 시 `tauri-plugin-updater` 서명 키 연동 (`docs/tauri-plan.md`)
-6. 후보: 웹 새로고침(F5) 시 마지막 모델/작업 자동 복원(IndexedDB), Undo/Redo, 다중 키 선택, IK 각도 제약/휴머노이드 프리셋, 엔티티 목록 S2C, 업로드 모델 삭제 패킷
+1. **F7 팔다리 녹화 게임 안 확인 (최우선)**: PC에서 `git pull`(브랜치 `claude/trusting-mayer-pz86ez`) → `cd mod && ./gradlew runClient`, `cd web && npm run dev`(또는 데스크톱 앱). 모델 모드에서 액터 선택 → F7 → 걷기·뛰기·웅크리기·공격·활 당기기·방패 들기 → F7 종료. 확인할 것: 녹화 중 선택 모델이 안 보임, 종료 후 다시 보임, 재생 시 팔다리가 내 동작과 같음, 설정에서 Fix한 부위는 키가 없음, 10초 녹화가 타임라인에서도 10초. `player` 액터와 휴머노이드 `.bbmodel` 액터 둘 다
+2. **실환경 종합 검증 (셰이더 + 테스트 스킨 `.bbmodel` + 인게임 AR 관절 조작 + 영상 익스포트)**: 최신 jar 적용 후 PIP 미러 → F9 두 번 → WORLD 모드 경로 추종, 청크 깜빡임·FPS. Sodium / Iris(셰이더 on·off) / Fabulous 반복. 공유 GL 텍스처 업로드 로그 `Texture uploads run on a shared GL context`와 `mod\tools\check-upload-window.ps1` PASS도 함께
+3. 병합으로 빠진 이전 웹 수정(2절) 중 새 UI에 여전히 필요한 것 다시 적용
+4. **Tauri 데스크톱 실환경 확인**: `npm --prefix desktop run dev`로 데스크톱 창·PIP 오버레이·글로벌 단축키·파일 감시·모드 `.jar` 도우미 동작
+5. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez` → `feature/phase1-bridge-core` → `main` PR
+6. 후보: F7 카운트다운 시작을 웹에 알려 그때부터 모델 숨김, 본 이름 매핑(`.bbmodel` 비휴머노이드), Phase 3 (C) F8 모션 녹화, 다중 키 선택, IK 각도 제약/휴머노이드 프리셋
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것

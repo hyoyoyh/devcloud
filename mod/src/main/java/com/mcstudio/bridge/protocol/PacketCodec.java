@@ -570,7 +570,7 @@ public final class PacketCodec {
                     p.packString(sp.name());
                 }
                 case S2CPacket.ReplayFrame rf -> {
-                    p.packArrayHeader(17);
+                    p.packArrayHeader(rf.bones().isEmpty() ? 17 : 18);
                     p.packInt(Protocol.S2C_REPLAY_FRAME);
                     p.packInt(rf.tickIndex());
                     packCameraPose(p, rf.camera());
@@ -582,6 +582,21 @@ public final class PacketCodec {
                     p.packFloat(rf.playerBodyYaw());
                     p.packBoolean(rf.sneaking());
                     p.packBoolean(rf.sprinting());
+                    if (!rf.bones().isEmpty()) {
+                        // [[name, rx, ry, rz, px, py, pz], ...]
+                        p.packArrayHeader(rf.bones().size());
+                        for (Map.Entry<String, BoneTransform> e : rf.bones().entrySet()) {
+                            BoneTransform b = e.getValue();
+                            p.packArrayHeader(7);
+                            p.packString(e.getKey());
+                            p.packFloat(b.rx());
+                            p.packFloat(b.ry());
+                            p.packFloat(b.rz());
+                            p.packFloat(b.px());
+                            p.packFloat(b.py());
+                            p.packFloat(b.pz());
+                        }
+                    }
                 }
                 case S2CPacket.CameraReleased ignored -> {
                     p.packArrayHeader(1);
@@ -696,8 +711,18 @@ public final class PacketCodec {
                     float pbody = readFloat(u);
                     boolean sneaking = u.unpackBoolean();
                     boolean sprinting = u.unpackBoolean();
+                    Map<String, BoneTransform> bones = new LinkedHashMap<>();
+                    if (size >= 18 && !u.tryUnpackNil()) {
+                        int n = u.unpackArrayHeader();
+                        for (int i = 0; i < n; i++) {
+                            requireSize(u.unpackArrayHeader(), 7, "REPLAY_FRAME bone");
+                            String name = u.unpackString();
+                            bones.put(name, new BoneTransform(readFloat(u), readFloat(u), readFloat(u),
+                                    readFloat(u), readFloat(u), readFloat(u), 1, 1, 1));
+                        }
+                    }
                     yield new S2CPacket.ReplayFrame(tickIndex, cam, px, py, pz, pyaw, ppitch, pbody, sneaking,
-                            sprinting);
+                            sprinting, bones);
                 }
                 case Protocol.S2C_CAMERA_RELEASED -> new S2CPacket.CameraReleased();
                 case Protocol.S2C_ERROR -> {

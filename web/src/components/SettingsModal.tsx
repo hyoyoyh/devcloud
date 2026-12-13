@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { BridgeSnapshot } from '../net/BridgeClient';
 import { STREAM_PRESETS, type StreamPresetId } from '../protocol/packets';
+import { REPLAY_LIMB_BONES, REPLAY_LIMB_LABELS } from '../studio/replay';
 import {
   isTauriRuntime,
   revealInExplorer,
@@ -32,6 +33,9 @@ interface Props {
   onChangeStreamPreset: (preset: StreamPresetId) => void;
   replayCountdownSec: number;
   onChangeReplayCountdownSec: (sec: number) => void;
+  /** F7 Fix: parts whose angles the replay does not record. */
+  replayFixedBones: ReadonlySet<string>;
+  onChangeReplayFixedBones: (next: Set<string>) => void;
   pipWindowOpen: boolean;
   alwaysOnTop: boolean;
   pipAlwaysOnTop: boolean;
@@ -63,6 +67,8 @@ export function SettingsModal({
   onChangeStreamPreset,
   replayCountdownSec,
   onChangeReplayCountdownSec,
+  replayFixedBones,
+  onChangeReplayFixedBones,
   pipWindowOpen,
   alwaysOnTop,
   pipAlwaysOnTop,
@@ -447,6 +453,41 @@ export function SettingsModal({
                 </div>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                   인게임에서 <code>F7</code>을 누르면 카운트다운 후 매 틱(20Hz)마다 키프레임을 자동 기록합니다. 다시 <code>F7</code>을 누르면 녹화가 종료됩니다.
+                  모델 모드에서는 선택한 모델이 녹화 중 숨겨지고, 내 위치·회전과 팔다리 각도를 모두 가져갑니다.
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                  <span style={{ fontWeight: 600, color: '#93c5fd' }}>Fix (녹화하지 않을 부위)</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-meta)' }}>
+                    {replayFixedBones.size === 0 ? '모든 부위 녹화' : `${replayFixedBones.size}개 고정`}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }} data-testid="settings-replay-fix">
+                  {REPLAY_LIMB_BONES.map((bone) => {
+                    const fixed = replayFixedBones.has(bone);
+                    return (
+                      <button
+                        key={bone}
+                        type="button"
+                        aria-pressed={fixed}
+                        className={fixed ? 'ui-btn-primary' : 'ui-btn-secondary'}
+                        style={{ width: 'auto', padding: '3px 10px' }}
+                        data-testid={`settings-replay-fix-${bone}`}
+                        title={fixed ? '고정됨: 이 부위 각도는 녹화하지 않음' : '녹화함'}
+                        onClick={() => {
+                          const next = new Set(replayFixedBones);
+                          if (fixed) next.delete(bone);
+                          else next.add(bone);
+                          onChangeReplayFixedBones(next);
+                        }}
+                      >
+                        {fixed ? '📌 ' : ''}
+                        {REPLAY_LIMB_LABELS[bone]}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                  고정한 부위는 녹화 키가 생기지 않아 지금 포즈(기존 키)를 그대로 유지합니다.
                 </div>
               </div>
 

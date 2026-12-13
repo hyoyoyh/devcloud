@@ -162,6 +162,20 @@ export interface ReplayFrame {
   playerBodyYaw: number;
   sneaking: boolean;
   sprinting: boolean;
+  /**
+   * Vanilla limb pose of the player at this tick (`head, body, right_arm, left_arm, right_leg, left_leg`), in the
+   * `HumanoidPoser` convention (what a `player` actor's bones take as-is). Empty on the stop marker or an older mod.
+   */
+  bones: Record<string, ReplayBone>;
+}
+/** Rotation (degrees) and position offset (pixels, Y up) of one bone from its rest pose; scale is always 1. */
+export interface ReplayBone {
+  rx: number;
+  ry: number;
+  rz: number;
+  px: number;
+  py: number;
+  pz: number;
 }
 export interface CameraReleased {
   type: 'cameraReleased';
@@ -661,6 +675,7 @@ export function decodeS2C(data: ArrayBuffer | Uint8Array): S2CPacket {
         playerBodyYaw: pbody,
         sneaking: Boolean(arr[15]),
         sprinting: Boolean(arr[16]),
+        bones: decodeReplayBones(arr[17]),
       };
     }
     case S2C.CAMERA_RELEASED:
@@ -671,6 +686,23 @@ export function decodeS2C(data: ArrayBuffer | Uint8Array): S2CPacket {
     default:
       throw new ProtocolError(`unknown S2C packet type ${String(arr[0])}`);
   }
+}
+
+/** Trailing REPLAY_FRAME field: `nil` / absent, or `[[name, rx, ry, rz, px, py, pz], ...]`. */
+function decodeReplayBones(raw: unknown): Record<string, ReplayBone> {
+  const out: Record<string, ReplayBone> = Object.create(null);
+  if (raw == null) return out;
+  if (!Array.isArray(raw)) throw new ProtocolError('REPLAY_FRAME bones is not an array');
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length < 7) throw new ProtocolError('REPLAY_FRAME bone needs 7 elements');
+    const name = String(entry[0]);
+    const [rx, ry, rz, px, py, pz] = entry.slice(1, 7).map(Number);
+    if (![rx, ry, rz, px, py, pz].every(Number.isFinite)) {
+      throw new ProtocolError('REPLAY_FRAME bone has a non-finite value');
+    }
+    out[name] = { rx, ry, rz, px, py, pz };
+  }
+  return out;
 }
 
 /** `[0x20, countdownSeconds]` — sets F7 in-game replay recording countdown (0..15s). */

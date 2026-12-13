@@ -1,6 +1,11 @@
 package com.mcstudio.bridge.protocol;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import com.mcstudio.bridge.pose.BoneTransform;
 
 /** Packets sent by the mod to the web dashboard. */
 public sealed interface S2CPacket {
@@ -92,7 +97,9 @@ public sealed interface S2CPacket {
 
     /**
      * Per-tick F7 replay recording sample ({@code tickIndex >= 0}) or end-of-recording marker ({@code tickIndex == -1}).
-     * Carries both the main camera pose and the local player's world transform & action flags.
+     * Carries both the main camera pose and the local player's world transform & action flags, and (trailing, optional)
+     * the vanilla limb pose: {@code head, body, right_arm, left_arm, right_leg, left_leg} in the {@code HumanoidPoser}
+     * convention (rotation and position only; scale is always 1).
      */
     record ReplayFrame(
             int tickIndex,
@@ -104,7 +111,18 @@ public sealed interface S2CPacket {
             float playerPitch,
             float playerBodyYaw,
             boolean sneaking,
-            boolean sprinting) implements S2CPacket {
+            boolean sprinting,
+            Map<String, BoneTransform> bones) implements S2CPacket {
+        public ReplayFrame {
+            bones = bones == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(bones));
+        }
+
+        /** Without limb angles (stop marker, or a mod that does not sample them). */
+        public ReplayFrame(int tickIndex, CameraPose camera, double playerX, double playerY, double playerZ,
+                float playerYaw, float playerPitch, float playerBodyYaw, boolean sneaking, boolean sprinting) {
+            this(tickIndex, camera, playerX, playerY, playerZ, playerYaw, playerPitch, playerBodyYaw, sneaking,
+                    sprinting, Map.of());
+        }
     }
 
     /** Broadcast when the user presses a key in Minecraft to release main-camera override and move freely. */

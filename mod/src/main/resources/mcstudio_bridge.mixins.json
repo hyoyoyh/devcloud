@@ -6,7 +6,8 @@
   "client": [
     "CameraMixin",
     "LevelRendererMixin",
-    "MinecraftAccessor"
+    "MinecraftAccessor",
+    "PlayerRendererInvoker"
   ],
   "injectors": {
     "defaultRequire": 1
