@@ -1,10 +1,11 @@
 package com.mcstudio.bridge.client.bbmodel;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -12,19 +13,20 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
+import org.lwjgl.opengl.GL11;
 import org.slf4j.Logger;
 
 import com.mcstudio.bridge.McStudioBridge;
 import com.mcstudio.bridge.client.ClientBridge;
 import com.mcstudio.bridge.client.ClientModelRegistry;
-import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.TextureUtil;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.api.distmarker.Dist;
@@ -32,21 +34,24 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.neoforged.neoforge.event.GameShuttingDownEvent;
 
 /**
  * Resolves {@code bbmodel:<id>}: a model uploaded by the dashboard ({@link ClientModelRegistry}) if there is one,
  * otherwise {@code <gamedir>/mcstudio/models/<id>.bbmodel}, loaded on demand; the file is re-checked every 2 s so edits
  * in Blockbench show up after a save.
  *
- * <p>Loading is split so the render thread only does what needs the GL context:
+ * <p>Loading keeps work off the render thread:
  * <ol>
  * <li>background ({@link Util#backgroundExecutor()}): read + parse + bake the file, and decode every texture PNG into a
- * {@link NativeImage};</li>
- * <li>render thread, end of frame ({@link #onFramePost}): GPU upload within {@link #UPLOAD_BUDGET_NANOS} per frame
- * (at least one step). Each texture's storage is allocated once, then filled in bands of rows of at most
- * {@link #BAND_PIXELS} pixels ({@code glTexSubImage2D}), so even a 4096x4096 texture is spread over many frames. A
- * texture is registered with the {@code TextureManager} only when complete, and its CPU-side pixels are freed;</li>
- * <li>once every texture is up, the new version replaces the old one in one step. Each version registers its textures
+ * {@link DecodedImage};</li>
+ * <li>GPU upload, preferably on {@link GlTextureWorker} ({@code mcsb-texture-upload}, a hidden GL context shared with
+ * the game's): storage allocation and pixel copy both happen there; the render thread only polls each texture's fence
+ * at the end of a frame ({@link #onFramePost}) and registers it with the {@code TextureManager}.</li>
+ * <li>Fallback when no shared context can be made (or {@code -Dmcsb.sharedGlUpload=false}): the render thread
+ * uploads within {@link #UPLOAD_BUDGET_NANOS} per frame (at least one step), allocating each texture's storage once
+ * and filling it in bands of at most {@link #BAND_PIXELS} pixels.</li>
+ * <li>Once every texture is up, the new version replaces the old one in one step. Each version registers its textures
  * under its own locations ({@code bbmodel/<id>/<generation>/<index>}), so the previous version keeps rendering intact
  * until then.</li>
  * </ol>
@@ -57,24 +62,48 @@ import net.neoforged.neoforge.client.event.RenderFrameEvent;
 public final class BbModelLibrary {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final long RECHECK_MILLIS = 2000;
-    /** GPU upload time per frame, shared by all models; a single texture may overrun it. */
+    /** Fallback path: GPU upload time per frame, shared by all models (overrun by at most one band). */
     static final long UPLOAD_BUDGET_NANOS = 2_000_000;
-    /** Pixels per upload step: 1 MiB of RGBA, e.g. 64 rows of a 4096-wide texture or all of a 512x512 one. */
+    /** Fallback path: pixels per upload step, 1 MiB of RGBA (64 rows of a 4096-wide texture, all of a 512x512). */
     static final int BAND_PIXELS = 256 * 1024;
     private static final Map<String, Entry> ENTRIES = new ConcurrentHashMap<>();
+
+    private static boolean workerTried;
+    private static volatile GlTextureWorker worker;
 
     private BbModelLibrary() {
     }
 
     /** A model whose textures are decoded but not yet on the GPU. {@code images.get(i)} is null if unusable. */
-    private record Prepared(BbModel model, BbMesh mesh, List<NativeImage> images) {
+    private record Prepared(BbModel model, BbMesh mesh, List<DecodedImage> images) {
         void close() {
             images.forEach(BbModelLibrary::closeQuietly);
         }
     }
 
-    private record Staging(int generation, BbModel model, BbMesh mesh,
-            StagedUploads<NativeImage, ResourceLocation> uploads) {
+    /** A version whose textures are being uploaded. */
+    private static final class Staging {
+        final int generation;
+        final BbModel model;
+        final BbMesh mesh;
+        /** Decoded images until a {@link #batch} takes them over. */
+        List<DecodedImage> images;
+        TextureBatch batch;
+
+        Staging(int generation, Prepared prepared) {
+            this.generation = generation;
+            this.model = prepared.model();
+            this.mesh = prepared.mesh();
+            this.images = prepared.images();
+        }
+
+        void cancel() {
+            if (batch != null) {
+                batch.cancel();
+            } else {
+                images.forEach(BbModelLibrary::closeQuietly);
+            }
+        }
     }
 
     private static final class Entry {
@@ -184,7 +213,7 @@ public final class BbModelLibrary {
             entry.preparing = null;
         }
         if (entry.staging != null) {
-            entry.staging.uploads().cancel(BbModelLibrary::closeQuietly, BbModelLibrary::releaseTexture);
+            entry.staging.cancel();
             entry.staging = null;
         }
     }
@@ -199,13 +228,12 @@ public final class BbModelLibrary {
             LOGGER.warn("Failed to load bbmodel '{}'", entry.id, e);
             return; // keep showing the previous version, if any
         }
-        entry.staging = new Staging(entry.generation, prepared.model(), prepared.mesh(),
-                new StagedUploads<>(prepared.images()));
+        entry.staging = new Staging(entry.generation, prepared);
     }
 
     /** Decodes every texture of {@code model}. Background thread: no GL. */
     private static Prepared prepare(String id, BbModel model, BbMesh mesh) {
-        List<NativeImage> images = new ArrayList<>(model.textures().size());
+        List<DecodedImage> images = new ArrayList<>(model.textures().size());
         try {
             for (int i = 0; i < model.textures().size(); i++) {
                 images.add(decode(id, i, model.textures().get(i)));
@@ -217,21 +245,19 @@ public final class BbModelLibrary {
         return new Prepared(model, mesh, images);
     }
 
-    private static NativeImage decode(String id, int index, BbModel.Texture texture) {
+    private static DecodedImage decode(String id, int index, BbModel.Texture texture) {
         if (texture.png().length == 0) {
             return null;
         }
         try {
-            // not read(byte[]): that copies the PNG onto LWJGL's 64 KiB thread stack and throws
-            // OutOfMemoryError("Out of stack space") for any larger texture; the stream overload uses memAlloc
-            return NativeImage.read(new ByteArrayInputStream(texture.png()));
+            return DecodedImage.decodePng(texture.png());
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("bbmodel '{}': texture {} is not a readable PNG", id, index, e);
             return null;
         }
     }
 
-    /** Uploads staged textures within the frame budget and swaps in models whose textures are all up. */
+    /** Advances texture uploads and swaps in models whose textures are all up. */
     @SubscribeEvent
     public static void onFramePost(RenderFrameEvent.Post event) {
         long deadline = System.nanoTime() + UPLOAD_BUDGET_NANOS;
@@ -241,21 +267,63 @@ public final class BbModelLibrary {
             if (staging == null) {
                 continue;
             }
-            String id = entry.id;
-            int generation = staging.generation();
-            if (staging.uploads().uploadSome((index, image) -> new TextureUpload(location(id, generation, index), image),
-                    System::nanoTime, deadline, first) > 0) {
+            if (staging.batch == null) {
+                staging.batch = startBatch(entry.id, staging);
+                if (staging.batch == null) {
+                    continue; // upload thread still starting
+                }
+                staging.images = null;
+            }
+            if (staging.batch.advance(deadline, first)) {
                 first = false;
             }
-            if (staging.uploads().isDone()) {
+            if (staging.batch.isDone()) {
                 entry.staging = null;
                 LoadedBbModel previous = entry.loaded;
-                entry.loaded = new LoadedBbModel(staging.model(), staging.mesh(), staging.uploads().results());
+                entry.loaded = new LoadedBbModel(staging.model, staging.mesh, staging.batch.results());
                 if (previous != null) {
                     releaseTextures(previous);
                 }
-                LOGGER.info("Loaded bbmodel '{}' ({} textures)", id, entry.loaded.textures().size());
+                LOGGER.info("Loaded bbmodel '{}' ({} textures)", entry.id, entry.loaded.textures().size());
             }
+        }
+    }
+
+    /** @return the batch for {@code staging}, or {@code null} to wait a frame while the upload thread starts */
+    private static TextureBatch startBatch(String id, Staging staging) {
+        if (!workerTried) {
+            workerTried = true;
+            if (Boolean.parseBoolean(System.getProperty("mcsb.sharedGlUpload", "true"))) {
+                worker = GlTextureWorker.start(Minecraft.getInstance().getWindow().getWindow());
+            }
+            if (worker == null) {
+                LOGGER.info("bbmodel textures upload on the render thread (in bands, {} ms per frame)",
+                        UPLOAD_BUDGET_NANOS / 1_000_000.0);
+            }
+        }
+        GlTextureWorker w = worker;
+        if (w != null) {
+            switch (w.state()) {
+                case STARTING:
+                    return null;
+                case RUNNING:
+                    return new WorkerBatch(w, id, staging.generation, staging.images);
+                default:
+                    LOGGER.warn("Texture upload thread unavailable ({}); uploading on the render thread",
+                            w.failure());
+                    worker = null;
+                    w.stop(1000);
+                    w.destroyWindow();
+            }
+        }
+        return new BandedBatch(id, staging.generation, staging.images);
+    }
+
+    @SubscribeEvent
+    public static void onShutdown(GameShuttingDownEvent event) {
+        GlTextureWorker w = worker;
+        if (w != null) {
+            w.stop(1000); // before the game's window (and with it the shared context) is destroyed
         }
     }
 
@@ -264,28 +332,153 @@ public final class BbModelLibrary {
                 "bbmodel/" + id.toLowerCase(Locale.ROOT) + "/" + generation + "/" + index);
     }
 
+    /** One version's textures on their way to the GPU. Render thread only. */
+    private interface TextureBatch {
+        /** @return true if it used part of this frame's budget (render-thread uploads) */
+        boolean advance(long deadline, boolean atLeastOne);
+
+        boolean isDone();
+
+        /** One location per texture, {@code null} for unusable ones; only once {@link #isDone()}. */
+        List<ResourceLocation> results();
+
+        /** Frees everything uploaded or queued so far. */
+        void cancel();
+    }
+
+    /** Textures made by {@link GlTextureWorker}; the render thread only polls fences and registers. */
+    private static final class WorkerBatch implements TextureBatch {
+        private final String id;
+        private final int generation;
+        private final GlTextureWorker.Pending[] pending;
+        private final ResourceLocation[] results;
+        private final boolean[] resolved;
+        private int remaining;
+
+        WorkerBatch(GlTextureWorker worker, String id, int generation, List<DecodedImage> images) {
+            this.id = id;
+            this.generation = generation;
+            this.pending = new GlTextureWorker.Pending[images.size()];
+            this.results = new ResourceLocation[images.size()];
+            this.resolved = new boolean[images.size()];
+            for (int i = 0; i < images.size(); i++) {
+                DecodedImage image = images.get(i);
+                if (image == null) {
+                    resolved[i] = true;
+                } else {
+                    pending[i] = worker.submit(image);
+                    remaining++;
+                }
+            }
+        }
+
+        @Override
+        public boolean advance(long deadline, boolean atLeastOne) {
+            for (int i = 0; i < pending.length && remaining > 0; i++) {
+                if (resolved[i]) {
+                    continue;
+                }
+                int texture = pending[i].poll();
+                if (texture == GlTextureWorker.Pending.NOT_READY) {
+                    continue;
+                }
+                resolved[i] = true;
+                remaining--;
+                if (texture != GlTextureWorker.Pending.FAILED) {
+                    results[i] = location(id, generation, i);
+                    Minecraft.getInstance().getTextureManager().register(results[i], new ExternalTexture(texture));
+                } else {
+                    LOGGER.warn("bbmodel '{}': texture {} could not be uploaded", id, i);
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean isDone() {
+            return remaining == 0;
+        }
+
+        @Override
+        public List<ResourceLocation> results() {
+            return Collections.unmodifiableList(Arrays.asList(results.clone()));
+        }
+
+        @Override
+        public void cancel() {
+            for (int i = 0; i < pending.length; i++) {
+                if (!resolved[i]) {
+                    pending[i].cancel(TextureUtil::releaseTextureId);
+                } else if (results[i] != null) {
+                    releaseTexture(results[i]);
+                }
+            }
+            remaining = 0;
+            Arrays.fill(results, null);
+        }
+    }
+
+    /** Fallback: uploads on the render thread in bands of rows, within the frame budget. */
+    private static final class BandedBatch implements TextureBatch {
+        private final StagedUploads<DecodedImage, ResourceLocation> uploads;
+        private final String id;
+        private final int generation;
+
+        BandedBatch(String id, int generation, List<DecodedImage> images) {
+            this.uploads = new StagedUploads<>(images);
+            this.id = id;
+            this.generation = generation;
+        }
+
+        @Override
+        public boolean advance(long deadline, boolean atLeastOne) {
+            return uploads.uploadSome((index, image) -> new BandedUpload(location(id, generation, index), image),
+                    System::nanoTime, deadline, atLeastOne) > 0;
+        }
+
+        @Override
+        public boolean isDone() {
+            return uploads.isDone();
+        }
+
+        @Override
+        public List<ResourceLocation> results() {
+            return uploads.results();
+        }
+
+        @Override
+        public void cancel() {
+            uploads.cancel(BbModelLibrary::closeQuietly, BbModelLibrary::releaseTexture);
+        }
+    }
+
     /**
-     * Uploads one decoded image band by band; registers the finished texture under {@code location}. Owns
+     * Fallback upload of one image, band by band; registers the finished texture under {@code location}. Owns
      * {@code image}. Render thread only.
      */
-    private static final class TextureUpload implements StagedUploads.Job<ResourceLocation> {
+    private static final class BandedUpload implements StagedUploads.Job<ResourceLocation> {
         private final ResourceLocation location;
         private final RowBands bands;
         private BandedTexture texture;
-        private NativeImage image;
+        private DecodedImage image;
         private boolean failed;
 
-        TextureUpload(ResourceLocation location, NativeImage image) {
+        BandedUpload(ResourceLocation location, DecodedImage image) {
             this.location = location;
             this.image = image;
-            this.bands = new RowBands(image.getWidth(), image.getHeight(), BAND_PIXELS);
+            this.bands = new RowBands(image.width(), image.height(), BAND_PIXELS);
         }
 
         @Override
         public boolean step() {
             try {
                 if (texture == null) {
-                    texture = new BandedTexture(image.getWidth(), image.getHeight());
+                    int max = RenderSystem.maxSupportedTextureSize();
+                    if (image.width() > max || image.height() > max) {
+                        throw new IllegalStateException(
+                                image.width() + "x" + image.height() + " exceeds the maximum texture size " + max);
+                    }
+                    texture = new BandedTexture(image.width(), image.height());
                 }
                 int y = bands.row();
                 texture.uploadRows(image, y, bands.take());
@@ -303,7 +496,7 @@ public final class BbModelLibrary {
             if (failed) {
                 return null;
             }
-            closeQuietly(image); // fully on the GPU: the CPU copy is not needed (DynamicTexture would keep it)
+            closeQuietly(image); // fully on the GPU: the CPU copy is not needed
             image = null;
             Minecraft.getInstance().getTextureManager().register(location, texture);
             texture = null;
@@ -323,17 +516,39 @@ public final class BbModelLibrary {
 
     /**
      * A texture whose storage is allocated up front ({@code glTexImage2D} without data) and filled later in bands of
-     * rows. Nearest filtering, repeat wrapping and no mipmaps, like {@link DynamicTexture}.
+     * rows. Nearest filtering, repeat wrapping and no mipmaps, like {@code DynamicTexture}.
      */
     private static final class BandedTexture extends AbstractTexture {
         BandedTexture(int width, int height) {
             TextureUtil.prepareImage(getId(), width, height);
+            setFilter(false, false);
         }
 
         /** Copies rows {@code [y, y + rows)} of {@code image} (same size as the texture) to the same rows on the GPU. */
-        void uploadRows(NativeImage image, int y, int rows) {
+        void uploadRows(DecodedImage image, int y, int rows) {
             bind();
-            image.upload(0, 0, y, 0, y, image.getWidth(), rows, false, false, false, false);
+            GlStateManager._pixelStore(GL11.GL_UNPACK_ROW_LENGTH, 0);
+            GlStateManager._pixelStore(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+            GlStateManager._pixelStore(GL11.GL_UNPACK_SKIP_ROWS, 0);
+            GlStateManager._pixelStore(GL11.GL_UNPACK_ALIGNMENT, 4);
+            GlStateManager._texSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, y, image.width(), rows, GL11.GL_RGBA,
+                    GL11.GL_UNSIGNED_BYTE, image.address() + (long) y * image.width() * 4);
+        }
+
+        @Override
+        public void load(ResourceManager resourceManager) {
+        }
+
+        @Override
+        public void close() {
+            releaseId();
+        }
+    }
+
+    /** A texture created elsewhere (the upload thread's shared context); deleted when the manager releases it. */
+    private static final class ExternalTexture extends AbstractTexture {
+        ExternalTexture(int id) {
+            this.id = id;
         }
 
         @Override
@@ -365,7 +580,7 @@ public final class BbModelLibrary {
         Minecraft.getInstance().getTextureManager().release(location);
     }
 
-    private static void closeQuietly(NativeImage image) {
+    private static void closeQuietly(DecodedImage image) {
         if (image != null) {
             image.close();
         }
