@@ -8,20 +8,29 @@ import com.mcstudio.bridge.client.bbmodel.BbModel;
 import com.mcstudio.bridge.client.bbmodel.BbModelException;
 import com.mcstudio.bridge.client.bbmodel.BbModelParser;
 import com.mcstudio.bridge.net.PoseSink;
+import com.mcstudio.bridge.pose.ActorProps;
+import com.mcstudio.bridge.pose.ActorTransform;
 import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.protocol.C2SPacket;
 import com.mcstudio.bridge.protocol.S2CPacket;
+import com.mcstudio.bridge.state.BridgeState;
 
 /** Writes dashboard packets straight into the {@link ClientPoseRegistry} (runs on Netty threads). */
 final class ClientPoseSink implements PoseSink {
     private final ClientPoseRegistry registry;
     private final ClientModelRegistry models;
     private final ClientTargets targets;
+    private final BridgeState state;
 
     ClientPoseSink(ClientPoseRegistry registry, ClientModelRegistry models, ClientTargets targets) {
+        this(registry, models, targets, null);
+    }
+
+    ClientPoseSink(ClientPoseRegistry registry, ClientModelRegistry models, ClientTargets targets, BridgeState state) {
         this.registry = registry;
         this.models = models;
         this.targets = targets;
+        this.state = state;
     }
 
     @Override
@@ -35,6 +44,19 @@ final class ClientPoseSink implements PoseSink {
             case C2SPacket.SetModel m -> withTarget(targets.resolve(m.target()),
                     uuid -> registry.setModel(uuid, m.modelId()));
             case C2SPacket.ResetPose r -> withTarget(targets.resolve(r.target()), registry::reset);
+            case C2SPacket.SetActorProps p -> withTarget(targets.resolve(p.target()),
+                    uuid -> registry.setProps(uuid, new ActorProps(
+                            p.textureId(), p.visible(), p.colorArgb(), p.lighting(), p.actionClip())));
+            case C2SPacket.SetActorTransform tf -> withTarget(targets.resolve(tf.target()), uuid -> {
+                ActorTransform transform = new ActorTransform(
+                        tf.x(), tf.y(), tf.z(),
+                        tf.yaw(), tf.pitch(), tf.bodyYaw(),
+                        tf.scaleX(), tf.scaleY(), tf.scaleZ());
+                registry.setTransform(uuid, transform);
+                if (state != null) {
+                    state.putPendingTransform(uuid, transform);
+                }
+            });
             default -> {
             }
         }

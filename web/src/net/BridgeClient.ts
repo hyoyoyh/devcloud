@@ -1,19 +1,40 @@
 import {
+  connectNativeBridge,
+  disconnectNativeBridge,
+  isTauriRuntime,
+  onNativeBridgeState,
+  sendNativeBridgeFrame,
+} from '../platform/tauri';
+import {
   decodeS2C,
   encodeCameraStream,
+  encodeDespawnActor,
   encodeHello,
   encodePing,
   encodeResetPose,
+  encodeSetActorProps,
+  encodeSetActorTransform,
   encodeSetBones,
   encodeSetModel,
+  encodeSetGizmoState,
+  encodeSetReplayConfig,
   encodeSetVirtualCamera,
+  encodeSetWorldEnv,
+  encodeSpawnActor,
+  encodeStartExport,
+  encodeToggleShader,
+  encodeUpdateTexture,
   encodeUploadModel,
   MAX_BONES_PER_PACKET,
+  type ActorSpawned,
+  type ActorTransformPayload,
   type ModelStatus,
   type Bone,
   type BridgeError,
   type CameraPose,
   type CameraSnapshot,
+  type ReplayFrame,
+  type StreamProfile,
   type VideoFrame,
   type Frame,
   type Status,
@@ -41,8 +62,9 @@ export interface BridgeSnapshot {
 const PING_INTERVAL_MS = 1000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 5000;
-/** If more than this is still queued in the socket, skip the frame instead of adding latency. */
-const MAX_BUFFERED_BYTES = 1024;
+/** If more than this is still queued in the socket, skip the frame instead of adding latency.
+ * Sized to comfortably fit a multi-actor 60 Hz burst (bones + transforms + camera) on loopback. */
+const MAX_BUFFERED_BYTES = 16384;
 
 /**
  * WebSocket connection to the mod with automatic reconnect (exponential backoff).
@@ -50,6 +72,9 @@ const MAX_BUFFERED_BYTES = 1024;
  */
 export class BridgeClient {
   private ws: WebSocket | null = null;
+  private nativeOpen = false;
+  private nativeSession = 0;
+  private nativeStateUnlisten: (() => void) | null = null;
   private listeners = new Set<() => void>();
   private snapshot: BridgeSnapshot = {
     state: 'closed',
@@ -73,10 +98,17 @@ export class BridgeClient {
   // Video frames (24 Hz, tens of kB) and snapshots go to listeners, not into the React snapshot.
   private videoHandlers = new Set<(frame: VideoFrame) => void>();
   private snapshotHandlers = new Set<(snapshot: CameraSnapshot) => void>();
-  /** Wanted stream state; re-sent on every (re)connect because the mod's subscription is per connection. */
+  private actorSpawnedHandlers = new Set<(event: ActorSpawned) => void>();
+  private replayFrameHandlers = new Set<(frame: ReplayFrame) => void>();
+  private cameraReleasedHandlers = new Set<() => void>();
+  /** Wanted stream state & quality profile; re-sent on every (re)connect because subscription is per connection. */
   private streamWanted = false;
+  private streamProfile: StreamProfile | undefined = undefined;
 
-  constructor(private readonly url: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly channelName = 'main',
+  ) {}
 
   start(): void {
     if (!this.stopped) return;
@@ -90,11 +122,18 @@ export class BridgeClient {
 
   stop(): void {
     this.stopped = true;
+    this.nativeSession++;
     clearTimeout(this.reconnectTimer);
     clearInterval(this.rateTimer);
     clearInterval(this.pingTimer);
     this.ws?.close();
     this.ws = null;
+    if (this.nativeOpen) {
+      this.nativeOpen = false;
+      void disconnectNativeBridge(this.channelName).catch(() => {});
+    }
+    this.nativeStateUnlisten?.();
+    this.nativeStateUnlisten = null;
     this.update({ state: 'closed', txHz: 0 });
   }
 
@@ -122,36 +161,59 @@ export class BridgeClient {
     return () => this.snapshotHandlers.delete(handler);
   }
 
-  /** Subscribes this connection to the 24 fps camera stream (kept across reconnects). */
-  setStreamEnabled(enabled: boolean): void {
+  /** Immediate notification when a StudioActorEntity is spawned in-game (carries UUID, slot ID, and floor-snapped pos). */
+  onActorSpawned(handler: (event: ActorSpawned) => void): () => void {
+    this.actorSpawnedHandlers.add(handler);
+    return () => this.actorSpawnedHandlers.delete(handler);
+  }
+
+  /** F7 in-game replay recording ticks (tickIndex >= 0) and stop signal (tickIndex === -1). */
+  onReplayFrame(handler: (frame: ReplayFrame) => void): () => void {
+    this.replayFrameHandlers.add(handler);
+    return () => this.replayFrameHandlers.delete(handler);
+  }
+
+  /** Fired when the user presses a key in Minecraft to release main-camera override and move freely. */
+  onCameraReleased(handler: () => void): () => void {
+    this.cameraReleasedHandlers.add(handler);
+    return () => this.cameraReleasedHandlers.delete(handler);
+  }
+
+  /** Configures F7 in-game replay countdown duration in seconds (0..15). */
+  sendReplayConfig(countdownSeconds: number): boolean {
+    return this.sendCommand(encodeSetReplayConfig(countdownSeconds));
+  }
+
+  /** Subscribes this connection to the camera stream with optional resolution/FPS/quality profile. */
+  setStreamEnabled(enabled: boolean, profile?: StreamProfile): void {
     this.streamWanted = enabled;
-    this.sendCommand(encodeCameraStream(enabled));
+    this.streamProfile = enabled ? profile : undefined;
+    this.sendCommand(encodeCameraStream(enabled, this.streamProfile));
   }
 
   /**
-   * Current virtual camera pose (null = off, the stream mirrors the player's view). Like bones, a frame is skipped
+   * Current virtual camera pose (null = off, the stream mirrors the player's view). When `overrideActive` is true,
+   * the mod also overrides the in-game main camera (position, yaw/pitch/roll, FOV). Like bones, a frame is skipped
    * rather than queued when the socket is backed up; the caller sends again on the next change.
    */
-  sendVirtualCamera(pose: CameraPose | null): boolean {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (pose && ws.bufferedAmount > MAX_BUFFERED_BYTES) return false;
-    ws.send(encodeSetVirtualCamera(pose));
+  sendVirtualCamera(pose: CameraPose | null, overrideActive = false): boolean {
+    if (!this.isOpen()) return false;
+    if (this.ws && pose && this.ws.bufferedAmount > MAX_BUFFERED_BYTES) return false;
+    this.transmit(encodeSetVirtualCamera(pose, overrideActive), Boolean(pose));
     return true;
   }
 
   /** Streams bone transforms. @returns false if not sent (not connected, or socket backed up). */
   sendBones(target: Target, bones: ReadonlyArray<readonly [string, Bone]>): boolean {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+    if (!this.isOpen()) return false;
+    if (this.ws && this.ws.bufferedAmount > MAX_BUFFERED_BYTES) {
       this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
       return false;
     }
     // The mod rejects packets with more than 64 bones; large rigs are split (each part is a partial update).
     for (let i = 0; i < bones.length || i === 0; i += MAX_BONES_PER_PACKET) {
       this.seq = this.seq >= 0xffffffff ? 1 : this.seq + 1;
-      ws.send(encodeSetBones(this.seq, target, bones.slice(i, i + MAX_BONES_PER_PACKET)));
+      this.transmit(encodeSetBones(this.seq, target, bones.slice(i, i + MAX_BONES_PER_PACKET)), true);
       this.txCount++;
     }
     // lastSentSeq is read by the stats panel; updating it at 60 Hz would re-render needlessly,
@@ -177,9 +239,107 @@ export class BridgeClient {
     return this.sendCommand(encodeUploadModel(modelId, data));
   }
 
+  /** Uploads an edited PNG texture from the web pixel paint studio (UPDATE_TEXTURE). */
+  sendUpdateTexture(textureId: string, pngBytes: Uint8Array): boolean {
+    return this.sendCommand(encodeUpdateTexture(textureId, pngBytes));
+  }
+
+  /** Forces client-side world time-of-day (0..24000 ticks) and weather (0=clear, 1=rain, 2=thunder). */
+  sendWorldEnv(lockTime: boolean, timeOfDay: number, weather: 0 | 1 | 2): boolean {
+    return this.sendCommand(encodeSetWorldEnv(lockTime, timeOfDay, weather));
+  }
+
+  /** Requests Iris shader toggle on the client (no-op if Iris is not installed). */
+  sendToggleShader(enabled: boolean): boolean {
+    return this.sendCommand(encodeToggleShader(enabled));
+  }
+
+  /** Spawns a new StudioActorEntity in singleplayer (raycast floor-snap when `pos` omitted, explicit coords or custom camera ray when provided). */
+  sendSpawnActor(
+    modelId: string,
+    pos?: { x: number; y: number; z: number; yaw?: number },
+    clientActorId?: string,
+    rayDir?: readonly [number, number, number],
+  ): boolean {
+    return this.sendCommand(encodeSpawnActor(modelId, pos, clientActorId, rayDir));
+  }
+
+  /** Despawns the targeted StudioActorEntity in singleplayer and clears its pose/mapping state. */
+  sendDespawnActor(target: Target): boolean {
+    return this.sendCommand(encodeDespawnActor(target));
+  }
+
+  /** Synchronizes an actor's world position, rotation, and non-uniform render scale (up to 60 Hz). */
+  sendActorTransform(target: Target, transform: ActorTransformPayload): boolean {
+    if (!this.isOpen()) return false;
+    if (this.ws && this.ws.bufferedAmount > MAX_BUFFERED_BYTES) return false;
+    this.transmit(encodeSetActorTransform(target, transform), true);
+    return true;
+  }
+
+  /** Updates in-game bone wireframe outline & RGB transform gizmo rendered directly on the entity PoseStack. */
+  sendGizmoState(
+    visible: boolean,
+    selectedBone: string,
+    hoveredBone: string,
+    mode: 'rotate' | 'translate',
+    activeAxis: string,
+    showAllBones: boolean,
+    target?: Target,
+  ): boolean {
+    return this.sendCommand(
+      encodeSetGizmoState(visible, selectedBone, hoveredBone, mode, activeAxis, showAllBones, target),
+    );
+  }
+
+  /** Sends runtime BBS propertyTrack values (texture, visible, RGBA color, lighting, action_clip) to the mod. */
+  sendActorProps(
+    target: Target,
+    textureId: string,
+    visible: boolean,
+    colorArgb: number,
+    lighting: number,
+    actionClip: string,
+  ): boolean {
+    return this.sendCommand(encodeSetActorProps(target, textureId, visible, colorArgb, lighting, actionClip));
+  }
+
+  /** Starts offline frame capture + FFmpeg pipe export on the mod. */
+  sendStartExport(
+    width: number,
+    height: number,
+    fps: number,
+    startFrame: number,
+    endFrame: number,
+    outputName: string,
+    format: string,
+  ): boolean {
+    return this.sendCommand(encodeStartExport(width, height, fps, startFrame, endFrame, outputName, format));
+  }
+
+  private isOpen(): boolean {
+    return this.nativeOpen || this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  private transmit(frame: Frame, dropIfFull: boolean): void {
+    if (this.nativeOpen) {
+      void sendNativeBridgeFrame(this.channelName, frame, dropIfFull)
+        .then((sent) => {
+          if (!sent && dropIfFull) {
+            this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(frame);
+    }
+  }
+
   private sendCommand(frame: Frame): boolean {
-    if (this.ws?.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(frame);
+    if (!this.isOpen()) return false;
+    this.transmit(frame, false);
     return true;
   }
 
@@ -188,70 +348,135 @@ export class BridgeClient {
   }
 
   private connect(state: ConnectionState): void {
+    if (isTauriRuntime()) {
+      this.connectNative(state);
+      return;
+    }
     this.update({ state });
     const ws = new WebSocket(this.url);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
-    ws.onopen = () => {
-      this.reconnectDelay = RECONNECT_MIN_MS;
-      this.update({ state: 'open', lastError: null });
-      ws.send(encodeHello('mcstudio-web'));
-      this.sendPing();
-      this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
-      if (this.streamWanted) ws.send(encodeCameraStream(true));
-      this.openHandlers.forEach((h) => h());
-    };
-
+    ws.onopen = () => this.handleConnected();
     ws.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
       if (typeof event.data === 'string') return;
-      let packet;
-      try {
-        packet = decodeS2C(event.data);
-      } catch (e) {
-        console.warn('[bridge] bad packet', e);
-        return;
-      }
-      switch (packet.type) {
-        case 'welcome':
-          this.update({ welcome: packet });
-          break;
-        case 'pong':
-          this.update({ rttMs: performance.now() - packet.clientTime });
-          break;
-        case 'status':
-          this.update({ status: packet, lastSentSeq: this.seq });
-          break;
-        case 'modelStatus':
-          this.update({ modelStatus: packet });
-          break;
-        case 'videoFrame':
-          this.videoHandlers.forEach((h) => h(packet));
-          break;
-        case 'cameraSnapshot':
-          this.snapshotHandlers.forEach((h) => h(packet));
-          break;
-        case 'error':
-          console.warn('[bridge] mod reported error', packet);
-          this.update({ lastError: packet });
-          break;
-      }
+      this.handleBinaryPayload(event.data);
     };
-
     ws.onclose = () => {
-      clearInterval(this.pingTimer);
       if (this.ws !== ws) return; // superseded or stopped
       this.ws = null;
-      this.update({ welcome: null, status: null, rttMs: null });
-      if (this.stopped) return;
-      this.update({ state: 'reconnecting' });
-      this.reconnectTimer = setTimeout(() => this.connect('reconnecting'), this.reconnectDelay);
-      this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS);
+      this.handleDisconnected();
     };
   }
 
+  private connectNative(state: ConnectionState): void {
+    this.update({ state });
+    const session = ++this.nativeSession;
+    this.nativeOpen = false;
+    this.nativeStateUnlisten?.();
+    this.nativeStateUnlisten = null;
+
+    void (async () => {
+      try {
+        const unlisten = await onNativeBridgeState((ev) => {
+          if (session !== this.nativeSession || ev.channel !== this.channelName) return;
+          if (ev.state === 'closed') {
+            this.nativeOpen = false;
+            this.nativeStateUnlisten?.();
+            this.nativeStateUnlisten = null;
+            this.handleDisconnected();
+          }
+        });
+        if (session !== this.nativeSession) {
+          unlisten();
+          return;
+        }
+        this.nativeStateUnlisten = unlisten;
+        await connectNativeBridge(this.channelName, this.url, (frame) => {
+          if (session === this.nativeSession) this.handleBinaryPayload(frame);
+        });
+        if (session !== this.nativeSession) {
+          void disconnectNativeBridge(this.channelName).catch(() => {});
+          return;
+        }
+        this.nativeOpen = true;
+        this.handleConnected();
+      } catch {
+        if (session !== this.nativeSession) return;
+        this.nativeOpen = false;
+        this.nativeStateUnlisten?.();
+        this.nativeStateUnlisten = null;
+        this.handleDisconnected();
+      }
+    })();
+  }
+
+  private handleConnected(): void {
+    this.reconnectDelay = RECONNECT_MIN_MS;
+    this.update({ state: 'open', lastError: null });
+    this.transmit(encodeHello(isTauriRuntime() ? 'mcstudio-desktop' : 'mcstudio-web'), false);
+    this.sendPing();
+    clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
+    if (this.streamWanted) this.transmit(encodeCameraStream(true, this.streamProfile), false);
+    this.openHandlers.forEach((h) => h());
+  }
+
+  private handleBinaryPayload(data: ArrayBuffer): void {
+    let packet;
+    try {
+      packet = decodeS2C(data);
+    } catch (e) {
+      console.warn('[bridge] bad packet', e);
+      return;
+    }
+    switch (packet.type) {
+      case 'welcome':
+        this.update({ welcome: packet });
+        break;
+      case 'pong':
+        this.update({ rttMs: performance.now() - packet.clientTime });
+        break;
+      case 'status':
+        this.update({ status: packet, lastSentSeq: this.seq });
+        break;
+      case 'modelStatus':
+        this.update({ modelStatus: packet });
+        break;
+      case 'videoFrame':
+        this.videoHandlers.forEach((h) => h(packet));
+        break;
+      case 'cameraSnapshot':
+        this.snapshotHandlers.forEach((h) => h(packet));
+        break;
+      case 'actorSpawned':
+        this.actorSpawnedHandlers.forEach((h) => h(packet));
+        break;
+      case 'replayFrame':
+        this.replayFrameHandlers.forEach((h) => h(packet));
+        break;
+      case 'cameraReleased':
+        this.cameraReleasedHandlers.forEach((h) => h());
+        break;
+      case 'error':
+        console.warn('[bridge] mod reported error', packet);
+        this.update({ lastError: packet });
+        break;
+    }
+  }
+
+  private handleDisconnected(): void {
+    clearInterval(this.pingTimer);
+    this.update({ welcome: null, status: null, rttMs: null });
+    if (this.stopped) return;
+    this.update({ state: 'reconnecting' });
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this.connect('reconnecting'), this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS);
+  }
+
   private sendPing(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(encodePing(performance.now()));
+    if (this.isOpen()) this.transmit(encodePing(performance.now()), true);
   }
 
   private update(patch: Partial<BridgeSnapshot>): void {

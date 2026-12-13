@@ -35,12 +35,24 @@ export interface BbCube {
   faces: (BbFace | null)[];
 }
 
+/** Arbitrary quad/triangle face (used by BBS .bobj models; 4 corners × xyz in model pixels, 4 corners × uv normalized). */
+export interface BbRawFace {
+  texture: number;
+  /** 4 corners × xyz (12 numbers), in model pixels (absolute space before bone pivot offset). */
+  corners: number[];
+  normal: Vec3;
+  /** 4 corners × uv (8 numbers), normalized 0..1 with v top-down. */
+  uv: number[];
+}
+
 export interface BbGroup {
   /** Bone name; '' for the unnamed root that holds top-level cubes. */
   name: string;
   origin: Vec3;
   rotation: Vec3;
   cubes: BbCube[];
+  /** Optional arbitrary triangle/quad faces (e.g. imported from BBS .bobj). */
+  rawFaces?: BbRawFace[];
   children: BbGroup[];
 }
 

@@ -10,23 +10,33 @@ interface Props {
   onOpen: (file: File) => void;
 }
 
-/** Save / open a .mcstudio project (models + bone timeline + camera track). */
+/** Compact topbar controls for saving / opening .mcstudio projects. */
 export function ProjectBar({ name, busy, message, onName, onSave, onOpen }: Props) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="project-bar" data-testid="project-bar">
+      {message && (
+        <span
+          className={`project-msg ${message.ok ? 'muted' : 'error'}`}
+          role={message.ok ? 'status' : 'alert'}
+          data-testid="project-message"
+          title={message.text}
+        >
+          {message.text}
+        </span>
+      )}
       <input
-        className="model-input project-name"
+        className="input project-name"
         aria-label="프로젝트 이름"
         data-testid="project-name"
         value={name}
         onChange={(e) => onName(e.target.value)}
       />
-      <button type="button" data-testid="project-save" disabled={busy} onClick={onSave}>
-        💾 저장 ({PROJECT_EXT})
+      <button type="button" className="btn" data-testid="project-save" disabled={busy} onClick={onSave} title={`${PROJECT_EXT} 저장`}>
+        저장
       </button>
-      <button type="button" data-testid="project-open" disabled={busy} onClick={() => input.current?.click()}>
-        📂 불러오기
+      <button type="button" className="btn" data-testid="project-open" disabled={busy} onClick={() => input.current?.click()} title={`${PROJECT_EXT} 불러오기`}>
+        불러오기
       </button>
       <input
         ref={input}
@@ -40,11 +50,6 @@ export function ProjectBar({ name, busy, message, onName, onSave, onOpen }: Prop
           e.target.value = '';
         }}
       />
-      {message && (
-        <span className={`small ${message.ok ? 'muted' : 'error'}`} role={message.ok ? 'status' : 'alert'} data-testid="project-message">
-          {message.text}
-        </span>
-      )}
     </div>
   );
 }

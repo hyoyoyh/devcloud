@@ -19,7 +19,7 @@ import io.netty.handler.codec.http.HttpResponseStatus;
  * connect to localhost; checking {@code Origin} stops that. Non-browser clients send no Origin and are allowed.
  */
 final class OriginGuard extends ChannelInboundHandlerAdapter {
-    private static final Set<String> LOCAL_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    private static final Set<String> LOCAL_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1", "tauri.localhost");
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {

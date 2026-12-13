@@ -15,6 +15,8 @@ export interface TimelinePlayer {
   seek(frame: number): void;
   /** Non-null only while playing: hand it to usePoseLoop so every sent frame is sampled at its own time. */
   generator: PoseGenerator | null;
+  /** Non-null only while playing: advances the playback clock for multi-actor loops and returns the new frame. */
+  stepFrame: ((nowMs: number) => number) | null;
 }
 
 /**
@@ -22,14 +24,19 @@ export interface TimelinePlayer {
  * so a 30 fps timeline still produces smooth 60 Hz bone updates.
  * @param base bones that are not animated keep their manual pose
  */
-export function useTimelinePlayer(timeline: Timeline, base: { current: PoseMap }, onFrame: (frame: number) => void): TimelinePlayer {
+export function useTimelinePlayer(
+  timeline: Timeline,
+  base: { current: PoseMap },
+  onFrame: (frame: number) => void,
+  postProcessPose?: (pose: PoseMap, frame: number) => PoseMap,
+): TimelinePlayer {
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
   const [frame, setFrame] = useState(0);
   const frameRef = useRef(0);
   const clock = useRef<number | null>(null);
-  const live = useRef({ timeline, loop, onFrame });
-  live.current = { timeline, loop, onFrame };
+  const live = useRef({ timeline, loop, onFrame, postProcessPose });
+  live.current = { timeline, loop, onFrame, postProcessPose };
 
   const moveTo = useCallback((f: number) => {
     frameRef.current = f;
@@ -37,7 +44,7 @@ export function useTimelinePlayer(timeline: Timeline, base: { current: PoseMap }
     live.current.onFrame(f);
   }, []);
 
-  const generator = useCallback<PoseGenerator>((now) => {
+  const stepFrame = useCallback((now: number): number => {
     const { timeline: tl, loop: looping } = live.current;
     const last = clock.current ?? now;
     clock.current = now;
@@ -45,8 +52,15 @@ export function useTimelinePlayer(timeline: Timeline, base: { current: PoseMap }
     frameRef.current = step.frame;
     setFrame(step.frame);
     if (step.ended) setPlaying(false);
-    return { ...base.current, ...sampleTimeline(tl, step.frame) };
-  }, [base]);
+    return step.frame;
+  }, []);
+
+  const generator = useCallback<PoseGenerator>((now) => {
+    const { timeline: tl, postProcessPose: post } = live.current;
+    const nextFrame = stepFrame(now);
+    const sampled = { ...base.current, ...sampleTimeline(tl, nextFrame) };
+    return post ? post(sampled, nextFrame) : sampled;
+  }, [base, stepFrame]);
 
   useEffect(() => {
     clock.current = null; // restart the clock on every play so a pause does not count as elapsed time
@@ -78,5 +92,6 @@ export function useTimelinePlayer(timeline: Timeline, base: { current: PoseMap }
       moveTo(Math.max(0, Math.min(live.current.timeline.length, Math.round(f))));
     },
     generator: playing ? generator : null,
+    stepFrame: playing ? stepFrame : null,
   };
 }

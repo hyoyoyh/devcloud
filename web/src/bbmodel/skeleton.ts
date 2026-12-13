@@ -93,6 +93,64 @@ export function buildSkeleton(model: BbModel, materials: ReadonlyArray<THREE.Mat
       eulerQuaternion(cube.rotation[0], cube.rotation[1], cube.rotation[2], mesh.quaternion);
       node.add(mesh);
     }
+
+    // Arbitrary triangle/quad faces (e.g. BBS .bobj meshes) — batched by texture into 1 draw call per texture!
+    if (group.rawFaces && group.rawFaces.length > 0) {
+      const byTex = new Map<number, typeof group.rawFaces>();
+      for (const face of group.rawFaces) {
+        const texIdx = face.texture >= 0 && face.texture < slots.length ? face.texture : 0;
+        let bucket = byTex.get(texIdx);
+        if (!bucket) {
+          bucket = [];
+          byTex.set(texIdx, bucket);
+        }
+        bucket.push(face);
+      }
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const index: number[] = [];
+      const geometry = new THREE.BufferGeometry();
+      let vertCount = 0;
+
+      for (const [texIdx, texFaces] of byTex) {
+        const groupStart = index.length;
+        for (const face of texFaces) {
+          const c = face.corners;
+          const isTri =
+            Math.abs(c[9] - c[6]) < 1e-5 &&
+            Math.abs(c[10] - c[7]) < 1e-5 &&
+            Math.abs(c[11] - c[8]) < 1e-5;
+          const count = isTri ? 3 : 4;
+          const base = vertCount;
+          for (let k = 0; k < count; k++) {
+            positions.push(c[k * 3] - o[0], c[k * 3 + 1] - o[1], c[k * 3 + 2] - o[2]);
+            normals.push(face.normal[0], face.normal[1], face.normal[2]);
+            uvs.push(face.uv[k * 2], face.uv[k * 2 + 1]);
+          }
+          vertCount += count;
+          if (isTri) {
+            index.push(base, base + 1, base + 2);
+          } else {
+            index.push(base, base + 1, base + 2, base, base + 2, base + 3);
+          }
+        }
+        const groupCount = index.length - groupStart;
+        if (groupCount > 0) {
+          geometry.addGroup(groupStart, groupCount, texIdx);
+        }
+      }
+
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geometry.setIndex(index);
+      geometries.push(geometry);
+
+      const mesh = new THREE.Mesh(geometry, slots);
+      node.add(mesh);
+    }
+
     for (const child of group.children) build(child, node, o);
   };
   build(model.root, inner, [0, 0, 0]);

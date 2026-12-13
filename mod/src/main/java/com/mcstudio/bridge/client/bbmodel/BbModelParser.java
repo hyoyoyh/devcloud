@@ -94,10 +94,41 @@ public final class BbModelParser {
                 continue;
             }
             BbModel.Group group = new BbModel.Group(string(props, "name", ""), vec(props, "origin"), vec(props, "rotation"));
+            if (props.has("raw_faces") && props.get("raw_faces").isJsonArray()) {
+                readRawFaces(props.getAsJsonArray("raw_faces"), group);
+            }
             parent.children.add(group);
             if (node.has("children")) {
                 readOutliner(node.getAsJsonArray("children"), group, cubes, groups);
             }
+        }
+    }
+
+    private static void readRawFaces(JsonArray array, BbModel.Group group) {
+        for (JsonElement el : array) {
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonObject f = el.getAsJsonObject();
+            if (!f.has("corners") || !f.has("uv")) {
+                continue;
+            }
+            JsonArray ca = f.getAsJsonArray("corners");
+            JsonArray ua = f.getAsJsonArray("uv");
+            if (ca.size() < 12 || ua.size() < 8) {
+                continue;
+            }
+            float[] corners = new float[12];
+            for (int i = 0; i < 12; i++) {
+                corners[i] = ca.get(i).getAsFloat();
+            }
+            float[] uv = new float[8];
+            for (int i = 0; i < 8; i++) {
+                uv[i] = ua.get(i).getAsFloat();
+            }
+            float[] normal = f.has("normal") ? vec(f, "normal") : new float[] {0, 1, 0};
+            int tex = f.has("texture") ? f.get("texture").getAsInt() : 0;
+            group.rawFaces.add(new BbModel.RawFace(tex, corners, normal, uv));
         }
     }
 

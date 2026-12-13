@@ -29,6 +29,11 @@ public class StudioActorEntity extends LivingEntity {
     }
 
     @Override
+    public boolean isNoGravity() {
+        return true;
+    }
+
+    @Override
     public boolean isPushable() {
         return false;
     }

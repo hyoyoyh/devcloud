@@ -25,12 +25,17 @@ public record BbModel(String format, List<Texture> textures, Group root) {
     public record Cube(float[] from, float[] to, float[] origin, float[] rotation, float inflate, Face[] faces) {
     }
 
+    /** Arbitrary quad/triangle face (used by BBS .bobj imports): 4 corners × xyz in pixels, normal, 4 corners × uv. */
+    public record RawFace(int texture, float[] corners, float[] normal, float[] uv) {
+    }
+
     public static final class Group {
         public final String name;
         public final float[] origin;
         public final float[] rotation;
         public final List<Group> children = new ArrayList<>();
         public final List<Cube> cubes = new ArrayList<>();
+        public final List<RawFace> rawFaces = new ArrayList<>();
 
         public Group(String name, float[] origin, float[] rotation) {
             this.name = name;

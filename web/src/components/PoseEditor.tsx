@@ -1,160 +1,125 @@
-import { useState } from 'react';
-import { HUMANOID_BONES, type PoseMap } from '../hooks/usePoseLoop';
-import { BONE_NAME, IDENTITY_BONE, Target, type Bone } from '../protocol/packets';
+import type { PoseMap } from '../hooks/usePoseLoop';
+import { IDENTITY_BONE, type Bone } from '../protocol/packets';
 
 interface Props {
   pose: PoseMap;
-  /** Bone being edited (chosen in the outliner, or with the chips when no model is loaded). */
   bone: string;
-  /** Show the humanoid / custom-name chips; hidden while the outliner lists the bones of a loaded model. */
-  showChips: boolean;
-  target: Target;
   sineMode: boolean;
-  /** Timeline playback drives the pose: manual editing is locked. */
   playing: boolean;
   disabled: boolean;
   onPose: (p: PoseMap) => void;
-  onBone: (bone: string) => void;
-  onTarget: (t: Target) => void;
   onSineMode: (on: boolean) => void;
   onReset: () => void;
 }
 
 type Field = keyof Bone;
-const ROTATION: { key: Field; label: string }[] = [
-  { key: 'rx', label: '회전 X' },
-  { key: 'ry', label: '회전 Y' },
-  { key: 'rz', label: '회전 Z' },
+const ROTATION: { key: Field; axis: string; cls: string }[] = [
+  { key: 'rx', axis: 'X', cls: 'ax-x' },
+  { key: 'ry', axis: 'Y', cls: 'ax-y' },
+  { key: 'rz', axis: 'Z', cls: 'ax-z' },
 ];
-const POSITION: { key: Field; label: string }[] = [
-  { key: 'px', label: '위치 X' },
-  { key: 'py', label: '위치 Y' },
-  { key: 'pz', label: '위치 Z' },
+const POSITION: { key: Field; axis: string; cls: string }[] = [
+  { key: 'px', axis: 'X', cls: 'ax-x' },
+  { key: 'py', axis: 'Y', cls: 'ax-y' },
+  { key: 'pz', axis: 'Z', cls: 'ax-z' },
 ];
 
-export function PoseEditor({
-  pose,
-  bone,
-  showChips,
-  target,
-  sineMode,
-  playing,
-  disabled,
-  onPose,
-  onBone,
-  onTarget,
-  onSineMode,
-  onReset,
-}: Props) {
-  const [customBones, setCustomBones] = useState<string[]>([]);
-  const [newBone, setNewBone] = useState('');
+/** Compact bone transform editor: label + slider + direct number input on a single row. */
+export function PoseEditor({ pose, bone, sineMode, playing, disabled, onPose, onSineMode, onReset }: Props) {
   const current = pose[bone] ?? IDENTITY_BONE;
   const locked = disabled || sineMode || playing || !bone;
 
-  const setField = (patch: Partial<Bone>) => onPose({ ...pose, [bone]: { ...current, ...patch } });
-  const addBone = () => {
-    const name = newBone.trim();
-    if (!BONE_NAME.test(name)) return;
-    if (!customBones.includes(name) && !(HUMANOID_BONES as readonly string[]).includes(name)) {
-      setCustomBones([...customBones, name]);
-    }
-    onBone(name);
-    setNewBone('');
+  const setField = (patch: Partial<Bone>) => {
+    if (!bone) return;
+    onPose({ ...pose, [bone]: { ...current, ...patch } });
   };
 
-  const slider = (key: Field, label: string, min: number, max: number, step: number, unit: string) => (
-    <div className="axis" key={key}>
-      <span className="axis-label">{label}</span>
-      <input
-        type="range"
-        aria-label={`${bone} ${label}`}
-        data-testid={`slider-${key}`}
-        min={min}
-        max={max}
-        step={step}
-        value={current[key]}
-        disabled={locked}
-        onChange={(e) => setField({ [key]: Number(e.target.value) })}
-      />
-      <span className="axis-value">
-        {current[key].toFixed(step < 0.5 ? 2 : 1)}
-        {unit}
-      </span>
-    </div>
-  );
-
-  return (
-    <section className="card">
-      <h2>본 포즈</h2>
-      <div className="row">
-        <label>
-          대상{' '}
-          <select data-testid="target-select" value={target} onChange={(e) => onTarget(Number(e.target.value) as Target)}>
-            <option value={Target.SELECTED}>선택된 엔티티 (/mcsb select)</option>
-            <option value={Target.PLAYER}>내 플레이어</option>
-          </select>
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={sineMode} onChange={(e) => onSineMode(e.target.checked)} />
-          자동 사인파 테스트
-        </label>
-        <button type="button" disabled={disabled} onClick={onReset}>
-          포즈 리셋
-        </button>
-      </div>
-
-      <h3 className="bone-title">
-        {bone || '본을 선택하세요'}
-      </h3>
-      {showChips && (
-      <div className="chips" role="tablist" aria-label="본 선택">
-        {[...HUMANOID_BONES, ...customBones].map((name) => (
-          <button
-            type="button"
-            role="tab"
-            key={name}
-            aria-selected={bone === name}
-            className={`chip${bone === name ? ' active' : ''}${pose[name] ? ' edited' : ''}`}
-            onClick={() => onBone(name)}
-          >
-            {name}
-          </button>
-        ))}
-        <span className="chip-add">
-          <input
-            placeholder="bbmodel 본 이름"
-            value={newBone}
-            onChange={(e) => setNewBone(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && addBone()}
-          />
-          <button type="button" onClick={addBone} disabled={!BONE_NAME.test(newBone.trim())}>
-            추가
-          </button>
-        </span>
-      </div>
-      )}
-
-      {ROTATION.map(({ key, label }) => slider(key, label, -180, 180, 0.5, '°'))}
-      {POSITION.map(({ key, label }) => slider(key, label, -16, 16, 0.25, 'px'))}
-      <div className="axis">
-        <span className="axis-label">스케일</span>
+  const row = (key: Field, axis: string, cls: string, min: number, max: number, step: number) => {
+    const val = current[key];
+    return (
+      <div className="axis" key={key}>
+        <span className={`axis-label ${cls}`}>{axis}</span>
         <input
           type="range"
-          aria-label={`${bone} 스케일`}
-          data-testid="slider-scale"
-          min={0.1}
-          max={3}
-          step={0.05}
-          value={current.sx}
+          aria-label={`${bone} ${key}`}
+          data-testid={`slider-${key}`}
+          min={min}
+          max={max}
+          step={step}
+          value={Math.max(min, Math.min(max, val))}
+          disabled={locked}
+          onChange={(e) => setField({ [key]: Number(e.target.value) })}
+        />
+        <input
+          type="number"
+          className="input axis-num"
+          aria-label={`${bone} ${key} 입력`}
+          step={step}
+          value={Number(val.toFixed(step < 0.5 ? 2 : 1))}
           disabled={locked}
           onChange={(e) => {
-            const s = Number(e.target.value);
-            setField({ sx: s, sy: s, sz: s });
+            const n = Number(e.target.value);
+            if (Number.isFinite(n)) setField({ [key]: n });
           }}
         />
-        <span className="axis-value">×{current.sx.toFixed(2)}</span>
       </div>
-      {disabled && <p className="muted">모드에 연결되면 편집할 수 있습니다.</p>}
-    </section>
+    );
+  };
+
+  return (
+    <div className="pane-section">
+      <div className="pane-header">
+        <span className="truncate">{bone || '본 미선택'}</span>
+        <div className="header-actions">
+          <label className="toggle compact-toggle" title="자동 사인파 테스트">
+            <input type="checkbox" checked={sineMode} onChange={(e) => onSineMode(e.target.checked)} />
+            사인파
+          </label>
+          <button type="button" className="btn btn-xs" disabled={disabled} onClick={onReset}>
+            리셋
+          </button>
+        </div>
+      </div>
+
+      <div className="pane-body">
+        <div className="prop-group-title">회전 (°)</div>
+        {ROTATION.map(({ key, axis, cls }) => row(key, axis, cls, -180, 180, 0.5))}
+
+        <div className="prop-group-title">위치 (px)</div>
+        {POSITION.map(({ key, axis, cls }) => row(key, axis, cls, -16, 16, 0.25))}
+
+        <div className="prop-group-title">스케일 (×)</div>
+        <div className="axis">
+          <span className="axis-label">S</span>
+          <input
+            type="range"
+            aria-label={`${bone} 스케일`}
+            data-testid="slider-scale"
+            min={0.1}
+            max={3}
+            step={0.05}
+            value={Math.max(0.1, Math.min(3, current.sx))}
+            disabled={locked}
+            onChange={(e) => {
+              const s = Number(e.target.value);
+              setField({ sx: s, sy: s, sz: s });
+            }}
+          />
+          <input
+            type="number"
+            className="input axis-num"
+            aria-label={`${bone} 스케일 입력`}
+            min={0.01}
+            step={0.05}
+            value={Number(current.sx.toFixed(2))}
+            disabled={locked}
+            onChange={(e) => {
+              const s = Number(e.target.value);
+              if (Number.isFinite(s) && s > 0) setField({ sx: s, sy: s, sz: s });
+            }}
+          />
+        </div>
+      </div>
+    </div>
   );
 }

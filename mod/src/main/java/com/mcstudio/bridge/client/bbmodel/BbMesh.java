@@ -14,7 +14,28 @@ public final class BbMesh {
     public record Face(int texture, float[] corners, float[] normal, float[] uv) {
     }
 
-    public record Cube(float[] origin, float[] rotation, List<Face> faces) {
+    public record Cube(float[] origin, float[] rotation, List<Face> faces, float[] bounds) {
+        public Cube(float[] origin, float[] rotation, List<Face> faces) {
+            this(origin, rotation, faces, computeBounds(faces));
+        }
+
+        private static float[] computeBounds(List<Face> faces) {
+            float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            for (Face face : faces) {
+                float[] c = face.corners();
+                for (int i = 0; i < 4; i++) {
+                    float x = c[i * 3], y = c[i * 3 + 1], z = c[i * 3 + 2];
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (z < minZ) minZ = z;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                    if (z > maxZ) maxZ = z;
+                }
+            }
+            return minX <= maxX ? new float[] {minX, minY, minZ, maxX, maxY, maxZ} : null;
+        }
     }
 
     public static final class Bone {
@@ -51,10 +72,24 @@ public final class BbMesh {
         return new BbMesh(bakeGroup(model.root(), model.textures()), model.textures().size());
     }
 
+    private static final float[] ZERO = {0, 0, 0};
+
     private static Bone bakeGroup(BbModel.Group group, List<BbModel.Texture> textures) {
         Bone bone = new Bone(group.name, group.origin, group.rotation);
         for (BbModel.Cube cube : group.cubes) {
             bone.cubes.add(new Cube(cube.origin(), cube.rotation(), bakeFaces(cube, textures)));
+        }
+        if (!group.rawFaces.isEmpty()) {
+            List<Face> rawBaked = new ArrayList<>(group.rawFaces.size());
+            for (BbModel.RawFace rf : group.rawFaces) {
+                if (rf.texture() < 0 || rf.texture() >= textures.size()) {
+                    continue;
+                }
+                rawBaked.add(new Face(rf.texture(), rf.corners(), rf.normal(), rf.uv()));
+            }
+            if (!rawBaked.isEmpty()) {
+                bone.cubes.add(new Cube(ZERO, ZERO, rawBaked));
+            }
         }
         for (BbModel.Group child : group.children) {
             bone.children.add(bakeGroup(child, textures));

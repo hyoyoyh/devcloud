@@ -37,6 +37,8 @@ public final class BridgeServer {
     private static final long STATUS_INTERVAL_MS = 100; // 10 Hz
     /** Set on connections that sent CAMERA_STREAM(true). */
     static final AttributeKey<Boolean> STREAMING = AttributeKey.valueOf("mcsb-streaming");
+    /** Preferred stream profile requested by each subscribed connection. */
+    static final AttributeKey<BridgeState.StreamProfile> STREAM_PROFILE = AttributeKey.valueOf("mcsb-stream-profile");
     /**
      * A client that cannot keep up stops receiving video frames once this much is queued, instead of the server
      * buffering frames without bound (latest-wins, like everything else on the video path).
@@ -162,7 +164,7 @@ public final class BridgeServer {
         }
         S2CPacket.Status status = new S2CPacket.Status(
                 Math.max(0, state.lastAppliedSeq()), state.rxHz(), state.applyHz(), state.targetFound(),
-                state.targetDesc(), state.anchor());
+                state.targetDesc(), state.anchor(), state.actors());
         broadcast(status);
     }
 
@@ -200,6 +202,30 @@ public final class BridgeServer {
             encoded.release();
         }
         return sent;
+    }
+
+    /**
+     * Recomputes the active stream profile across all subscribed channels, picking the highest requested
+     * resolution/FPS/quality so one capture/encode serves every subscriber cleanly.
+     */
+    void recomputeStreamProfile() {
+        ChannelGroup group = clients;
+        if (group == null || group.isEmpty()) {
+            state.setStreamProfile(BridgeState.StreamProfile.DEFAULT);
+            return;
+        }
+        BridgeState.StreamProfile merged = null;
+        for (Channel channel : group) {
+            if (!channel.isActive() || !Boolean.TRUE.equals(channel.attr(STREAMING).get())) {
+                continue;
+            }
+            BridgeState.StreamProfile pref = channel.attr(STREAM_PROFILE).get();
+            if (pref == null) {
+                pref = BridgeState.StreamProfile.DEFAULT;
+            }
+            merged = merged == null ? pref : BridgeState.StreamProfile.max(merged, pref);
+        }
+        state.setStreamProfile(merged != null ? merged : BridgeState.StreamProfile.DEFAULT);
     }
 
     // ---------------------------------------------------------------- accessors for handlers

@@ -4,11 +4,15 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.mcstudio.bridge.client.ClientModelRegistry;
 import com.mcstudio.bridge.client.ClientPoseRegistry;
@@ -16,6 +20,8 @@ import com.mcstudio.bridge.client.bbmodel.BbModelException;
 import com.mcstudio.bridge.client.bbmodel.BbModelParser;
 import com.mcstudio.bridge.net.BridgeServer;
 import com.mcstudio.bridge.net.PoseSink;
+import com.mcstudio.bridge.pose.ActorProps;
+import com.mcstudio.bridge.pose.ActorTransform;
 import com.mcstudio.bridge.pose.BoneTransform;
 import com.mcstudio.bridge.pose.PoseState;
 import com.mcstudio.bridge.protocol.C2SPacket;
@@ -52,16 +58,66 @@ public final class StandaloneBridge {
         state.setAnchor(new S2CPacket.Anchor(0.5, 64, 0.5, 180));
         ClientPoseRegistry registry = new ClientPoseRegistry();
         ClientModelRegistry models = new ClientModelRegistry();
+        ConcurrentHashMap<Integer, UUID> slotToUuid = new ConcurrentHashMap<>();
+        ConcurrentHashMap<UUID, ActorTransform> actorTransforms = new ConcurrentHashMap<>();
+        AtomicInteger nextSlot = new AtomicInteger(Target.FIRST_ACTOR_SLOT);
+        slotToUuid.put(nextSlot.getAndIncrement(), ACTOR);
+        actorTransforms.put(ACTOR, new ActorTransform(0.5, 64, 0.5, 180, 0, 180, 1, 1, 1));
+
         BridgeServer server = new BridgeServer("127.0.0.1", port, state, new PoseSink() {
+            private UUID resolve(Target target) {
+                return switch (target) {
+                    case Target.Special s -> s.id() == 1 ? PLAYER : ACTOR;
+                    case Target.Slot slot -> slotToUuid.get(slot.id());
+                    case Target.EntityUuid u -> u.uuid();
+                };
+            }
+
             @Override
             public void accept(C2SPacket packet) {
                 long now = System.nanoTime();
                 switch (packet) {
-                    case C2SPacket.SetHeadRot r -> registry.setBones(uuid(r.target()),
-                            Map.of("head", BoneTransform.rotation(r.x(), r.y(), r.z())), r.seq(), now);
-                    case C2SPacket.SetBones b -> registry.setBones(uuid(b.target()), b.bones(), b.seq(), now);
-                    case C2SPacket.SetModel m -> registry.setModel(uuid(m.target()), m.modelId());
-                    case C2SPacket.ResetPose r -> registry.reset(uuid(r.target()));
+                    case C2SPacket.SetHeadRot r -> {
+                        UUID u = resolve(r.target());
+                        if (u != null) {
+                            registry.setBones(u, Map.of("head", BoneTransform.rotation(r.x(), r.y(), r.z())),
+                                    r.seq(), now);
+                        }
+                    }
+                    case C2SPacket.SetBones b -> {
+                        UUID u = resolve(b.target());
+                        if (u != null) {
+                            registry.setBones(u, b.bones(), b.seq(), now);
+                        }
+                    }
+                    case C2SPacket.SetModel m -> {
+                        UUID u = resolve(m.target());
+                        if (u != null) {
+                            registry.setModel(u, m.modelId());
+                        }
+                    }
+                    case C2SPacket.ResetPose r -> {
+                        UUID u = resolve(r.target());
+                        if (u != null) {
+                            registry.reset(u);
+                        }
+                    }
+                    case C2SPacket.SetActorProps p -> {
+                        UUID u = resolve(p.target());
+                        if (u != null) {
+                            registry.setProps(u, new ActorProps(
+                                    p.textureId(), p.visible(), p.colorArgb(), p.lighting(), p.actionClip()));
+                        }
+                    }
+                    case C2SPacket.SetActorTransform tf -> {
+                        UUID u = resolve(tf.target());
+                        if (u != null) {
+                            ActorTransform t = new ActorTransform(tf.x(), tf.y(), tf.z(), tf.yaw(), tf.pitch(),
+                                    tf.bodyYaw(), tf.scaleX(), tf.scaleY(), tf.scaleZ());
+                            registry.setTransform(u, t);
+                            actorTransforms.put(u, t);
+                        }
+                    }
                     default -> {
                     }
                 }
@@ -83,12 +139,52 @@ public final class StandaloneBridge {
 
         ScheduledExecutorService loop = Executors.newSingleThreadScheduledExecutor();
         loop.scheduleAtFixedRate(() -> {
-            for (UUID uuid : new UUID[] {ACTOR, PLAYER}) {
+            C2SPacket.SpawnActor sp;
+            while ((sp = state.pollSpawnActor()) != null) {
+                UUID id = UUID.randomUUID();
+                int slot = nextSlot.getAndIncrement();
+                slotToUuid.put(slot, id);
+                double x = sp.hasPosition() ? sp.x() : 0.5 + (slot - 2) * 2.0;
+                double y = sp.hasPosition() ? sp.y() : 64.0;
+                double z = sp.hasPosition() ? sp.z() : 0.5;
+                float yaw = sp.hasPosition() ? sp.yaw() : 180f;
+                actorTransforms.put(id, new ActorTransform(x, y, z, yaw, 0, yaw, 1, 1, 1));
+                registry.setModel(id, sp.modelId());
+                server.broadcast(new S2CPacket.ActorSpawned(
+                        sp.clientActorId(), id.toString(), slot, x, y, z, yaw, "Actor #" + slot));
+            }
+            C2SPacket.DespawnActor da;
+            while ((da = state.pollDespawnActor()) != null) {
+                UUID id = switch (da.target()) {
+                    case Target.Special s -> s.id() == 1 ? null : ACTOR;
+                    case Target.Slot slot -> slotToUuid.remove(slot.id());
+                    case Target.EntityUuid u -> u.uuid();
+                };
+                if (id != null) {
+                    slotToUuid.values().removeIf(id::equals);
+                    actorTransforms.remove(id);
+                    registry.remove(id);
+                }
+            }
+            List<S2CPacket.ActorInfo> infos = new ArrayList<>();
+            for (Map.Entry<Integer, UUID> entry : slotToUuid.entrySet()) {
+                UUID u = entry.getValue();
+                ActorTransform t = actorTransforms.getOrDefault(u, new ActorTransform(0.5, 64, 0.5, 180, 0, 180, 1, 1, 1));
+                infos.add(new S2CPacket.ActorInfo(u.toString(), entry.getKey(),
+                        t.x(), t.y(), t.z(), t.yaw(), t.pitch(), t.bodyYaw(), "Actor #" + entry.getKey()));
+            }
+            state.setActors(infos);
+            for (UUID uuid : slotToUuid.values()) {
                 PoseState pose = registry.get(uuid);
                 if (pose != null && pose.seq() > 0) {
                     pose.sample(System.nanoTime());
                     state.markApplied(pose.seq());
                 }
+            }
+            PoseState playerPose = registry.get(PLAYER);
+            if (playerPose != null && playerPose.seq() > 0) {
+                playerPose.sample(System.nanoTime());
+                state.markApplied(playerPose.seq());
             }
         }, 0, 1_000_000 / 60, TimeUnit.MICROSECONDS);
         loop.scheduleAtFixedRate(() -> {
@@ -169,10 +265,6 @@ public final class StandaloneBridge {
             }
         }
         frame.flip();
-    }
-
-    private static UUID uuid(Target target) {
-        return target == Target.SELECTED ? ACTOR : PLAYER;
     }
 
     private static String describe(PoseState pose) {
