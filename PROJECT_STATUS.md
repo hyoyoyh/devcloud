@@ -85,6 +85,7 @@
 
 ## 2. 아직 해결되지 않은 이슈 및 버그
 - **2026-12-13 리뷰 요청 범위 중 저장소에 없는 기능**: `/desktop`(Tauri/Rust, 런처·모드/쉐이더/리소스팩 관리, Always on Top, 우클릭 메뉴), `.bobj` 모델, F7 리플레이 녹화/카운트다운, `C2S_SPAWN_ACTOR`(우클릭 레이캐스트 소환), `S2C_CAMERA_RELEASED`, 프로토콜 v5, Inspector/MultiActorSyncLoop(멀티 액터), Undo/Redo, 자동저장. 원격 저장소에는 `main`과 `feature/phase1-bridge-core`(Phase 4, v4)만 있음. 다른 PC에 푸시되지 않은 작업이 있다면 푸시 후 다시 리뷰 필요. `cargo test`는 Rust 크레이트가 없어 실행 불가
+- **F7 리플레이 녹화 버그 (사용자 보고, 2026-12-13, 코드가 PC에만 있어 미수정)**: 녹화 시 선택한 모델이 플레이어의 위치만 따라오고 팔다리는 가만히 있음. 기대 동작: 녹화 중에는 선택한 모델을 숨기고, 그 모델이 플레이어의 모든 키프레임(위치, 몸통/머리 각도, 팔다리 각도)을 가져가야 함. Fix로 지정한 부위만 팔다리 각도를 녹화하지 않음. 사용자가 PC 코드를 푸시하면 수정 예정
 - 리뷰에서 찾았지만 고치지 않은 항목(P2)
   - `ClientModelRegistry`는 서로 다른 id 32개를 올리면 게임 재시작 전까지 새 업로드를 거부(축출 없음, 의도된 메모리 상한). 웹에는 거부 메시지가 표시됨
   - 대상(SELECTED/PLAYER)을 바꿔도 불러온 bbmodel이 새 대상에 자동 적용되지 않음("선택한 대상에 적용" 버튼 필요)
@@ -123,12 +124,13 @@
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. **기능 범위 확인 (최우선)**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
-2. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
-3. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
-4. 게임 안에서 큰 모델(수 MiB, 512px 이상 텍스처 여러 장) 업로드·Blockbench 저장 중 FPS·포즈 스트림이 끊기지 않는지, 교체 순간 텍스처가 깜빡이지 않는지, 첫 로드 동안 엔티티가 잠깐 안 보였다가 나타나는지 확인. **공유 GL 컨텍스트 업로드는 실제 드라이버에서 미검증**: Windows NVIDIA/AMD/Intel, macOS(GL 4.1, 메인 스레드 창 생성), Linux Wayland, Sodium/Iris 조합에서 로그 `Texture uploads run on a shared GL context` 확인, 텍스처 누락·깨짐·크래시가 있으면 `-Dmcsb.sharedGlUpload=false`로 폴백 동작 비교. 타이틀 화면에서 로그 `Texture uploads run on a shared GL context`가 찍히는지, Windows에서 타이틀 화면을 띄운 채 `powershell -ExecutionPolicy Bypass -File mod\tools\check-upload-window.ps1` 실행해 PASS 확인, 눈으로도 Alt+Tab·Win+Tab·작업 표시줄 Java 아이콘 미리보기에 창이 하나뿐인지 확인. 전체 화면 전환·포커스 영향 없는지도(macOS 미션 컨트롤도)
-5. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
-6. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
+1. **F7 리플레이 녹화 수정 (최우선)**: 사용자가 PC(DESKTOP-GV5IK2M)의 F7 녹화 코드를 푸시하면 받아서 팔다리 각도 녹화, 녹화 중 선택 모델 숨김, Fix 부위 제외를 구현(2절 버그 참고)
+2. **기능 범위 확인**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
+3. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
+4. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
+5. 게임 안에서 큰 모델(수 MiB, 512px 이상 텍스처 여러 장) 업로드·Blockbench 저장 중 FPS·포즈 스트림이 끊기지 않는지, 교체 순간 텍스처가 깜빡이지 않는지, 첫 로드 동안 엔티티가 잠깐 안 보였다가 나타나는지 확인. **공유 GL 컨텍스트 업로드는 실제 드라이버에서 미검증**: Windows NVIDIA/AMD/Intel, macOS(GL 4.1, 메인 스레드 창 생성), Linux Wayland, Sodium/Iris 조합에서 로그 `Texture uploads run on a shared GL context` 확인, 텍스처 누락·깨짐·크래시가 있으면 `-Dmcsb.sharedGlUpload=false`로 폴백 동작 비교. 타이틀 화면에서 로그 `Texture uploads run on a shared GL context`가 찍히는지, Windows에서 타이틀 화면을 띄운 채 `powershell -ExecutionPolicy Bypass -File mod\tools\check-upload-window.ps1` 실행해 PASS 확인, 눈으로도 Alt+Tab·Win+Tab·작업 표시줄 Java 아이콘 미리보기에 창이 하나뿐인지 확인. 전체 화면 전환·포커스 영향 없는지도(macOS 미션 컨트롤도)
+6. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
+7. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
 
 ## 4. 절대 잊지 말아야 할 아키텍처 규칙 & 제약 조건
 - 모든 세션 종료 전 반드시 `PROJECT_STATUS.md`를 최신화하고 Git Push를 수행할 것
