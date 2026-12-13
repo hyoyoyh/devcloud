@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -150,6 +151,88 @@ class BridgeServerTest {
         client.send(new C2SPacket.Ping(7));
         assertEquals(new S2CPacket.Pong(7), client.next(S2CPacket.Pong.class));
         assertFalse(client.closed.isDone());
+        client.close();
+    }
+
+    /** Sink whose uploads block until {@code release} opens; records uploads and model changes in order. */
+    private PoseSink blockingUploadSink(CountDownLatch release, List<String> log) {
+        return new PoseSink() {
+            @Override
+            public void accept(C2SPacket packet) {
+                if (packet instanceof C2SPacket.SetModel m) {
+                    log.add("set:" + m.modelId());
+                }
+                received.add(packet);
+            }
+
+            @Override
+            public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                log.add("upload:" + upload.modelId() + "@" + Thread.currentThread().getName());
+                return new S2CPacket.ModelStatus(upload.modelId(), true, "");
+            }
+        };
+    }
+
+    @Test
+    void uploadIsParsedOffTheIoThreadAndSetModelWaitsForIt() throws Exception {
+        server.stop();
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> log = new CopyOnWriteArrayList<>();
+        server = new BridgeServer("127.0.0.1", 0, state, blockingUploadSink(release, log), "test-version", "test");
+        port = server.start().get(5, TimeUnit.SECONDS);
+
+        TestClient client = TestClient.connect(port, null);
+        client.send(new C2SPacket.UploadModel("dragon", "{}".getBytes()));
+        client.send(new C2SPacket.SetModel(Target.SELECTED, "bbmodel:dragon"));
+        C2SPacket.SetBones bones = new C2SPacket.SetBones(1, Target.SELECTED, Map.of("head", BoneTransform.rotation(5, 0, 0)));
+        client.send(bones);
+        // While the upload is still being parsed, the connection keeps answering and streaming poses...
+        client.send(new C2SPacket.Ping(42));
+        assertEquals(new S2CPacket.Pong(42), client.next(S2CPacket.Pong.class));
+        awaitReceived(1);
+        assertEquals(List.of(bones), received);
+        // ...but the model switch waits behind the upload, so it never points at a model that is not registered yet.
+        assertTrue(log.isEmpty());
+
+        release.countDown();
+        assertEquals(new S2CPacket.ModelStatus("dragon", true, ""), client.next(S2CPacket.ModelStatus.class));
+        awaitReceived(2);
+        assertEquals(List.of("upload:dragon@", "set:bbmodel:dragon"),
+                log.stream().map(e -> e.replaceAll("@.*", "@")).toList());
+        assertTrue(log.get(0).contains("mcsb-model-parser"), log.get(0));
+
+        // With nothing queued, SET_MODEL applies right away again.
+        client.send(new C2SPacket.SetModel(Target.PLAYER, "player"));
+        awaitReceived(3);
+        assertEquals("set:player", log.get(2));
+        client.close();
+    }
+
+    @Test
+    void tooManyPendingUploadsAreRefused() throws Exception {
+        server.stop();
+        CountDownLatch release = new CountDownLatch(1);
+        server = new BridgeServer("127.0.0.1", 0, state, blockingUploadSink(release, new CopyOnWriteArrayList<>()),
+                "test-version", "test");
+        port = server.start().get(5, TimeUnit.SECONDS);
+
+        TestClient client = TestClient.connect(port, null);
+        for (int i = 0; i <= BridgeServer.MAX_PENDING_UPLOADS; i++) {
+            client.send(new C2SPacket.UploadModel("m" + i, "{}".getBytes()));
+        }
+        S2CPacket.ModelStatus refused = client.next(S2CPacket.ModelStatus.class);
+        assertEquals("m" + BridgeServer.MAX_PENDING_UPLOADS, refused.modelId());
+        assertFalse(refused.ok());
+
+        release.countDown();
+        for (int i = 0; i < BridgeServer.MAX_PENDING_UPLOADS; i++) {
+            assertEquals(new S2CPacket.ModelStatus("m" + i, true, ""), client.next(S2CPacket.ModelStatus.class));
+        }
         client.close();
     }
 

@@ -90,7 +90,11 @@ Web ──WS 60Hz──▶ Netty (물리 클라이언트 JVM에만 존재, daemo
 > 웹은 한 번에 64개를 넘는 본을 여러 패킷으로 나눠 보냅니다.
 > **`UPDATE_POSE_BATCH`**(Phase 3: 타임라인 재생/스크러빙이 보내는 "보간된 전체 본 트랜스폼 배열")도 새 패킷이 아니라 **`SET_BONES`(`0x11`) 한 개 이상**입니다. 웹은 키프레임이 있는 모든 본을 한 번에 담아 60Hz로 보내고(64개 초과 시 분할), 모드는 기존대로 부분 업데이트로 받아 보간합니다. 키프레임·베지어 보간은 전부 웹에서 계산하며 모드에는 샘플링된 값만 도착합니다. 프로토콜 변경 없음.
 
-**업로드 순서:** `UPLOAD_MODEL` → `SET_MODEL(target, "bbmodel:<id>")`. 모드는 같은 연결의 패킷을 순서대로 처리하므로 `MODEL_STATUS`를 기다리지 않고 이어 보내도 됩니다. 파싱은 수신 스레드에서 하고(GL 객체 없음), `DynamicTexture` 등록과 메쉬 사용은 다음 렌더 프레임에 렌더 스레드가 합니다.
+**업로드 순서:** `UPLOAD_MODEL` → `SET_MODEL(target, "bbmodel:<id>")`. `MODEL_STATUS`를 기다리지 않고 이어 보내도 됩니다.
+- 파싱은 Netty I/O 스레드가 아니라 전용 스레드 `mcsb-model-parser`(1개)에서 합니다(GL 객체 없음). 16 MiB 모델을 파싱하는 동안에도 PING/STATUS/SET_BONES/카메라 패킷은 바로 처리됩니다. 업로드는 도착 순서대로 끝나고, `MODEL_STATUS`도 그 순서로 갑니다.
+- 업로드가 대기 중이거나 파싱 중일 때 도착한 `SET_MODEL`은 같은 스레드의 대기열 뒤에 붙어 업로드가 등록된 **다음에** 적용됩니다. 그래서 모델 전환이 아직 없는 모델을 가리키지 않습니다. 대기 중인 업로드가 없으면 `SET_MODEL`은 바로 적용됩니다. `SET_BONES`/`RESET_POSE`는 모델과 무관하므로 기다리지 않습니다.
+- 동시에 대기·파싱 중인 업로드는 최대 4개입니다. 넘치면 `MODEL_STATUS(ok=false, "too many model uploads in progress …")`로 거절하며, 다시 보내면 됩니다.
+- `DynamicTexture` 등록과 메쉬 사용은 다음 렌더 프레임에 렌더 스레드가 합니다.
 
 골든 벡터: `UPLOAD_MODEL`(id `x`, 데이터 `{}`) = `93 14 A1 78 C4 02 7B 7D`.
 
@@ -132,7 +136,7 @@ SET_HEAD_ROT (seq=8000, target=0, 45/−90/0):
 | `0x81` | WELCOME | `[0x81, protoVer:uint, modVer:str, side:str]` | side: `client` / `standalone` |
 | `0x82` | PONG | `[0x82, t:float64]` | PING의 `t`를 그대로 돌려줌 |
 | `0x90` | STATUS | `[0x90, lastSeq:uint32, rxHz:uint16, applyHz:uint16, targetFound:bool, targetDesc:str, anchor]` | 10Hz로 브로드캐스트. `targetDesc`는 v2, `anchor`는 v4에서 뒤에 추가. `anchor`는 `nil` 또는 `[x:f64, y:f64, z:f64, bodyYaw:f32]`(선택된 엔티티의 월드 위치와 몸 방향) |
-| `0x91` | MODEL_STATUS | `[0x91, modelId:str, ok:bool, message:str]` | `UPLOAD_MODEL`의 결과. `ok=false`면 `message`가 파싱 오류(또는 "too many uploaded models") |
+| `0x91` | MODEL_STATUS | `[0x91, modelId:str, ok:bool, message:str]` | `UPLOAD_MODEL`의 결과. `ok=false`면 `message`가 파싱 오류(또는 "too many uploaded models", "too many model uploads in progress") |
 | `0x92` | VIDEO_FRAME | `[0x92, frameId:uint32, width:uint16, height:uint16, mode:uint8, jpeg:bin]` | 640×360, 24fps, JPEG 품질 75%. 구독한 연결에만. `mode`는 아래 표 |
 | `0x93` | CAMERA_SNAPSHOT | `[0x93, x:f64, y:f64, z:f64, yaw:f32, pitch:f32, roll:f32, fov:f32]` | 게임에서 F9를 누른 순간의 메인 카메라(3인칭이면 3인칭 카메라). 모든 연결에 브로드캐스트. 웹은 플레이헤드 프레임에 카메라 키로 넣음 |
 | `0xFF` | ERROR | `[0xFF, code:uint16, msg:str]` | |

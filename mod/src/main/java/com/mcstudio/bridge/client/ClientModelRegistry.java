@@ -10,8 +10,8 @@ import com.mcstudio.bridge.client.bbmodel.BbModel;
 /**
  * Models uploaded by the dashboard (UPLOAD_MODEL), keyed by id; entities refer to them as {@code bbmodel:<id>}.
  * <p>
- * Netty threads parse and store (no Minecraft or GL objects here), the render thread uploads textures lazily and
- * re-uploads when {@link Uploaded#version()} changes. An uploaded model shadows a file of the same id in
+ * The bridge's model parser thread parses and stores (no Minecraft or GL objects here), the render thread uploads
+ * textures lazily and re-uploads when {@link Uploaded#version()} changes. An uploaded model shadows a file of the same id in
  * {@code mcstudio/models}. Nothing is persisted.
  */
 public final class ClientModelRegistry {

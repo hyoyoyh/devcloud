@@ -73,12 +73,12 @@
   - [P1] 재생 중 타임라인이 60Hz(+STATUS 10Hz)로 모든 키 버튼을 다시 그림 → 눈금자·트랙 행을 `memo`(`TrackRows`) + 안정 핸들러, 플레이헤드만 갱신
   - [P2] Space/←/→가 사인파 테스트를 끄지 않아 재생 상태인데 플레이헤드가 멈추던 문제, 길이/FPS/프레임 입력을 지우면 `Number('')=0`으로 길이 1·FPS 1이 되던 문제(`NumberField`: 입력 중 초안 유지, 빈 값 무시), 프로토콜 불일치 오류가 재연결마다 지워지던 문제(WELCOME에서만 지움), 연결이 끊겨도 PIP에 마지막 프레임이 남던 문제
   - 검증: mod 테스트 63개(+4), web 테스트 72개(+3, 새 `BridgeClient.test.ts`는 수정 전 코드에서 3개 모두 실패 확인), `tsc`/`vite build`/`gradlew build` 통과. Playwright(headless Chromium + standalone 브릿지 + `vite preview`) 16항목: 업로드·자동 키·저장 안 됨 표시·beforeunload·길이/FPS 입력·Space로 사인파 해제 후 재생·키 버튼 DOM 유지·재생 60Hz·콘솔 오류 없음. 짧은 `uv` 모델 업로드 → "모드가 거부함 … IndexOutOfBoundsException" 표시, 연결 유지(소켓 1개)
+  - [P2→완료] `UPLOAD_MODEL` 파싱을 Netty I/O 스레드 밖으로 이동: `BridgeServer`의 단일 데몬 스레드 `mcsb-model-parser`에서 파싱하고 그 스레드에서 `MODEL_STATUS` 전송(Netty가 이벤트 루프로 넘김). 대기 중인 업로드가 있으면 `SET_MODEL`도 같은 대기열 뒤에서 적용(업로드 → 모델 전환 순서 보장, 대기 작업 카운터는 작업 실행 후 감소하므로 뒤 패킷이 앞지르지 못함). 대기·파싱 동시 최대 4개, 초과 시 `MODEL_STATUS(ok=false)`. 서버 정지 시 `shutdownNow`. 테스트 +2(파싱 중 PING·SET_BONES 즉시 응답 + SET_MODEL은 업로드 후 적용 + 파서 스레드 이름 확인, 초과 업로드 거절) → mod 테스트 65개. 첫 테스트는 예전 동기 처리로 되돌리면 PING 타임아웃으로 실패함을 확인. standalone E2E 16항목 + 잘못된 `uv` 업로드 거절·연결 유지 재확인
   - 환경: 이 세션용 개인 클라우드 환경 `devcloud` 생성(maven.neoforged.net, maven.parchmentmc.org, Mojang 호스트 허용) → DevCloud에서 `./gradlew build` 가능
 
 ## 2. 아직 해결되지 않은 이슈 및 버그
 - **2026-12-13 리뷰 요청 범위 중 저장소에 없는 기능**: `/desktop`(Tauri/Rust, 런처·모드/쉐이더/리소스팩 관리, Always on Top, 우클릭 메뉴), `.bobj` 모델, F7 리플레이 녹화/카운트다운, `C2S_SPAWN_ACTOR`(우클릭 레이캐스트 소환), `S2C_CAMERA_RELEASED`, 프로토콜 v5, Inspector/MultiActorSyncLoop(멀티 액터), Undo/Redo, 자동저장. 원격 저장소에는 `main`과 `feature/phase1-bridge-core`(Phase 4, v4)만 있음. 다른 PC에 푸시되지 않은 작업이 있다면 푸시 후 다시 리뷰 필요. `cargo test`는 Rust 크레이트가 없어 실행 불가
 - 리뷰에서 찾았지만 고치지 않은 항목(P2)
-  - `UPLOAD_MODEL` 파싱(최대 16 MiB JSON)이 Netty I/O 스레드에서 실행됨. 같은 워커의 STATUS 타이머·PING이 파싱 동안 멈춤. 별도 실행기로 옮기려면 MODEL_STATUS 응답 순서를 정해야 함
   - `ClientModelRegistry`는 서로 다른 id 32개를 올리면 게임 재시작 전까지 새 업로드를 거부(축출 없음, 의도된 메모리 상한). 웹에는 거부 메시지가 표시됨
   - 대상(SELECTED/PLAYER)을 바꿔도 불러온 bbmodel이 새 대상에 자동 적용되지 않음("선택한 대상에 적용" 버튼 필요)
   - 본 이름 `__proto__`/`constructor`가 `BONE_NAME` 정규식을 통과함. 웹의 `PoseMap`(일반 객체)에서 오동작 가능(실제 모델에서는 드묾)
@@ -119,7 +119,7 @@
 1. **기능 범위 확인 (최우선)**: 리뷰 요청에 나온 `/desktop`(Tauri), `.bobj`, F7 리플레이, 액터 소환/멀티 액터, 프로토콜 v5가 다른 곳에 있는지 확인. 있으면 이 브랜치 기준으로 푸시해 같은 방식으로 리뷰, 없으면 아래 순서로 구현 계획 수립
 2. **사용자 PC에서 Phase 4 게임 안 검증**: `cd mod && ./gradlew runClient`, `cd web && npm run dev` → 월드 입장 → PIP 미러 → F9 두 번 → "가상 카메라 사용" → WORLD 모드 경로 추종, 메인 화면 청크 깜빡임·FPS·사운드 확인. Sodium, Iris(셰이더 on/off), Fabulous 반복. 이번 수정 확인: 웹 새로고침 후 "렌더 반영" Hz가 바로 60 근처로 돌아오는지
 3. 이전 미검증 항목: 타임라인 재생·기즈모·IK의 인게임 반영, bbmodel UV/회전 부호, 재연결 재업로드
-4. 위 2절 P2 중 `UPLOAD_MODEL` 파싱을 Netty I/O 스레드 밖으로 이동(대용량 모델 업로드 중 STATUS/PING 정지 해소)
+4. 게임 안에서 큰 모델(수 MiB, 텍스처 여러 장) 업로드 중 FPS·포즈 스트림이 끊기지 않는지 확인. 남는 병목은 렌더 스레드의 PNG 디코드·`DynamicTexture` 등록(`BbModelLibrary.install`)
 5. **(C) 인게임 F8 모션 녹화** → 프로토콜 v5(키 입력·캡처만 모드, 변환은 웹). 자동저장(IndexedDB)과 Undo/Redo는 웹 전용으로 별도 진행
 6. `./gradlew build` jar를 일반 NeoForge 1.21.1 클라이언트에 넣어 jarJar·Mixin 로드 확인 → `claude/trusting-mayer-pz86ez`(=`feature/phase1-bridge-core` + 수정) → `main` PR
 

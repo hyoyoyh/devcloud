@@ -2,12 +2,18 @@ package com.mcstudio.bridge.net;
 
 import java.net.InetSocketAddress;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.mcstudio.bridge.protocol.C2SPacket;
 import com.mcstudio.bridge.protocol.PacketCodec;
+import com.mcstudio.bridge.protocol.Protocol;
 import com.mcstudio.bridge.protocol.S2CPacket;
 import com.mcstudio.bridge.state.BridgeState;
 
@@ -42,6 +48,11 @@ public final class BridgeServer {
      * buffering frames without bound (latest-wins, like everything else on the video path).
      */
     private static final WriteBufferWaterMark WATER_MARK = new WriteBufferWaterMark(256 * 1024, 1024 * 1024);
+    /**
+     * Uploads waiting for or in the model parser at once (each up to 16 MiB); more are refused with MODEL_STATUS
+     * instead of piling payloads up in memory.
+     */
+    static final int MAX_PENDING_UPLOADS = 4;
 
     private final String host;
     private final int port;
@@ -54,6 +65,15 @@ public final class BridgeServer {
     private EventLoopGroup workerGroup;
     private ChannelGroup clients;
     private Channel serverChannel;
+    /**
+     * Parses UPLOAD_MODEL payloads off the Netty I/O threads (a 16 MiB .bbmodel takes long enough to stall PING, STATUS
+     * and pose packets of every connection on that event loop). One thread, so uploads finish in arrival order.
+     */
+    private volatile ExecutorService modelWorker;
+    /** Uploads queued or running on {@link #modelWorker}; limited to {@link #MAX_PENDING_UPLOADS}. */
+    private final AtomicInteger pendingUploads = new AtomicInteger();
+    /** Every task (upload or deferred SET_MODEL) queued or running on {@link #modelWorker}. */
+    private final AtomicInteger queuedModelTasks = new AtomicInteger();
 
     public BridgeServer(String host, int port, BridgeState state, PoseSink poseSink, String modVersion, String side) {
         this.host = host;
@@ -77,6 +97,7 @@ public final class BridgeServer {
         bossGroup = new NioEventLoopGroup(1, new DefaultThreadFactory("mcsb-ws-boss", true));
         workerGroup = new NioEventLoopGroup(2, new DefaultThreadFactory("mcsb-ws-worker", true));
         clients = new DefaultChannelGroup("mcsb-clients", workerGroup.next());
+        modelWorker = Executors.newSingleThreadExecutor(new DefaultThreadFactory("mcsb-model-parser", true));
 
         ServerBootstrap bootstrap = new ServerBootstrap()
                 .group(bossGroup, workerGroup)
@@ -117,8 +138,10 @@ public final class BridgeServer {
         }
         bossGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
         workerGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+        modelWorker.shutdownNow();
         bossGroup = null;
         workerGroup = null;
+        modelWorker = null;
         LOGGER.info("Bridge WebSocket server stopped");
     }
 
@@ -200,6 +223,80 @@ public final class BridgeServer {
             encoded.release();
         }
         return sent;
+    }
+
+    // ---------------------------------------------------------------- model uploads (off the I/O threads)
+
+    /**
+     * Parses {@code upload} on the model parser thread and answers {@code channel} with MODEL_STATUS from there.
+     * Called on a Netty I/O thread, returns immediately.
+     */
+    void uploadModel(Channel channel, C2SPacket.UploadModel upload) {
+        ExecutorService worker = modelWorker;
+        if (worker == null) {
+            return; // stopping
+        }
+        if (pendingUploads.incrementAndGet() > MAX_PENDING_UPLOADS) {
+            pendingUploads.decrementAndGet();
+            write(channel, new S2CPacket.ModelStatus(upload.modelId(), false,
+                    "too many model uploads in progress (max " + MAX_PENDING_UPLOADS + "), try again"));
+            return;
+        }
+        boolean queued = runOnModelWorker(worker, () -> {
+            try {
+                write(channel, poseSink.uploadModel(upload));
+            } catch (RuntimeException e) {
+                LOGGER.warn("Failed to handle model upload '{}'", upload.modelId(), e);
+                write(channel, new S2CPacket.Error(Protocol.ERR_MALFORMED, "could not handle packet: " + e));
+            } finally {
+                pendingUploads.decrementAndGet();
+            }
+        });
+        if (!queued) {
+            pendingUploads.decrementAndGet();
+        }
+    }
+
+    /**
+     * SET_MODEL right after UPLOAD_MODEL must see the uploaded model (the dashboard sends both without waiting), so
+     * while any model task is queued it runs behind them on the parser thread; otherwise it applies right away.
+     */
+    void setModel(C2SPacket.SetModel model) {
+        ExecutorService worker = modelWorker;
+        if (worker != null && queuedModelTasks.get() > 0 && runOnModelWorker(worker, () -> {
+            try {
+                poseSink.accept(model);
+            } catch (RuntimeException e) {
+                LOGGER.warn("Failed to apply {}", model, e);
+            }
+        })) {
+            return;
+        }
+        poseSink.accept(model);
+    }
+
+    /** @return false if the worker is shut down (the server is stopping) */
+    private boolean runOnModelWorker(ExecutorService worker, Runnable task) {
+        queuedModelTasks.incrementAndGet();
+        try {
+            worker.execute(() -> {
+                try {
+                    task.run();
+                } finally {
+                    // Decremented only after the task ran, so a later SET_MODEL can never overtake a queued one.
+                    queuedModelTasks.decrementAndGet();
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException e) {
+            queuedModelTasks.decrementAndGet();
+            return false;
+        }
+    }
+
+    /** Thread-safe: Netty hands writes from other threads to the channel's event loop. */
+    private static void write(Channel channel, S2CPacket packet) {
+        channel.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(PacketCodec.encodeS2C(packet))));
     }
 
     // ---------------------------------------------------------------- accessors for handlers

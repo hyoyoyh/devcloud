@@ -45,7 +45,7 @@ final class ClientPoseSink implements PoseSink {
         registry.clearSeqs();
     }
 
-    /** Parses on the Netty thread (no GL here); textures are uploaded later by the render thread. */
+    /** Parses on the bridge's model parser thread (no GL here); textures are uploaded later by the render thread. */
     @Override
     public S2CPacket.ModelStatus uploadModel(C2SPacket.UploadModel upload) {
         String id = upload.modelId();

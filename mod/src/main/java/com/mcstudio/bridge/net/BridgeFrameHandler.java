@@ -63,10 +63,10 @@ final class BridgeFrameHandler extends SimpleChannelInboundHandler<WebSocketFram
 
     private void dispatch(ChannelHandlerContext ctx, C2SPacket packet) {
         switch (packet) {
-            case C2SPacket.UploadModel upload -> send(ctx, server.poseSink().uploadModel(upload));
+            case C2SPacket.UploadModel upload -> server.uploadModel(ctx.channel(), upload);
             case C2SPacket.SetHeadRot rot -> receivePose(rot);
             case C2SPacket.SetBones bones -> receivePose(bones);
-            case C2SPacket.SetModel model -> server.poseSink().accept(model);
+            case C2SPacket.SetModel model -> server.setModel(model);
             case C2SPacket.ResetPose reset -> server.poseSink().accept(reset);
             case C2SPacket.Ping ping -> send(ctx, new S2CPacket.Pong(ping.clientTime()));
             case C2SPacket.CameraStream stream -> setStreaming(ctx, stream.enabled());
