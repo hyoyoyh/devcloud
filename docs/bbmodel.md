@@ -43,5 +43,5 @@ Java(`mod/.../client/bbmodel/`)와 TypeScript(`web/src/bbmodel/`) 구현이 지�
 
 큐브, outliner 그룹 트리(Blockbench 4의 인라인 그룹과 5의 최상위 `groups`), 내장 Base64 PNG 텍스처만 읽습니다.
 
-모드 쪽 로딩(`BbModelLibrary`): 파일 읽기·파싱·메쉬 굽기·PNG 디코드는 백그라운드 스레드, GPU 업로드는 렌더 스레드에서 프레임당 약 2 ms 예산으로 나눠 처리합니다. 버전마다 텍스처 위치가 달라(`mcstudio_bridge:bbmodel/<id>/<세대>/<번호>`) 새 버전이 다 올라갈 때까지 이전 버전이 온전히 보입니다. 64 KiB보다 큰 PNG도 읽습니다.
+모드 쪽 로딩(`BbModelLibrary`): 파일 읽기·파싱·메쉬 굽기·PNG 디코드는 백그라운드 스레드, GPU 업로드는 렌더 스레드에서 프레임당 약 2 ms 예산으로 나눠 처리합니다. 텍스처마다 저장 공간을 먼저 잡고(`glTexImage2D`, 데이터 없음) 행 단위 띠(최대 256K 픽셀)로 `glTexSubImage2D` 해서 4096×4096 텍스처도 여러 프레임에 걸쳐 올라가며, 다 올라간 뒤에 등록하고 CPU 쪽 픽셀 사본은 해제합니다. 버전마다 텍스처 위치가 달라(`mcstudio_bridge:bbmodel/<id>/<세대>/<번호>`) 새 버전이 다 올라갈 때까지 이전 버전이 온전히 보입니다. 64 KiB보다 큰 PNG도 읽습니다.
 메쉬, 로케이터, 애니메이션, `visibility: false` 항목은 무시합니다.

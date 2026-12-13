@@ -18,12 +18,15 @@ import com.mcstudio.bridge.McStudioBridge;
 import com.mcstudio.bridge.client.ClientBridge;
 import com.mcstudio.bridge.client.ClientModelRegistry;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.platform.TextureUtil;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -39,8 +42,10 @@ import net.neoforged.neoforge.client.event.RenderFrameEvent;
  * <ol>
  * <li>background ({@link Util#backgroundExecutor()}): read + parse + bake the file, and decode every texture PNG into a
  * {@link NativeImage};</li>
- * <li>render thread, end of frame ({@link #onFramePost}): create the {@link DynamicTexture}s (GPU upload) a few per
- * frame within {@link #UPLOAD_BUDGET_NANOS}, at least one per frame;</li>
+ * <li>render thread, end of frame ({@link #onFramePost}): GPU upload within {@link #UPLOAD_BUDGET_NANOS} per frame
+ * (at least one step). Each texture's storage is allocated once, then filled in bands of rows of at most
+ * {@link #BAND_PIXELS} pixels ({@code glTexSubImage2D}), so even a 4096x4096 texture is spread over many frames. A
+ * texture is registered with the {@code TextureManager} only when complete, and its CPU-side pixels are freed;</li>
  * <li>once every texture is up, the new version replaces the old one in one step. Each version registers its textures
  * under its own locations ({@code bbmodel/<id>/<generation>/<index>}), so the previous version keeps rendering intact
  * until then.</li>
@@ -54,6 +59,8 @@ public final class BbModelLibrary {
     private static final long RECHECK_MILLIS = 2000;
     /** GPU upload time per frame, shared by all models; a single texture may overrun it. */
     static final long UPLOAD_BUDGET_NANOS = 2_000_000;
+    /** Pixels per upload step: 1 MiB of RGBA, e.g. 64 rows of a 4096-wide texture or all of a 512x512 one. */
+    static final int BAND_PIXELS = 256 * 1024;
     private static final Map<String, Entry> ENTRIES = new ConcurrentHashMap<>();
 
     private BbModelLibrary() {
@@ -236,7 +243,7 @@ public final class BbModelLibrary {
             }
             String id = entry.id;
             int generation = staging.generation();
-            if (staging.uploads().uploadSome((index, image) -> upload(id, generation, index, image),
+            if (staging.uploads().uploadSome((index, image) -> new TextureUpload(location(id, generation, index), image),
                     System::nanoTime, deadline, first) > 0) {
                 first = false;
             }
@@ -252,17 +259,90 @@ public final class BbModelLibrary {
         }
     }
 
-    /** Creates and registers one texture; takes ownership of {@code image}. Render thread only. */
-    private static ResourceLocation upload(String id, int generation, int index, NativeImage image) {
-        ResourceLocation location = ResourceLocation.fromNamespaceAndPath(McStudioBridge.MODID,
+    private static ResourceLocation location(String id, int generation, int index) {
+        return ResourceLocation.fromNamespaceAndPath(McStudioBridge.MODID,
                 "bbmodel/" + id.toLowerCase(Locale.ROOT) + "/" + generation + "/" + index);
-        try {
-            Minecraft.getInstance().getTextureManager().register(location, new DynamicTexture(image));
+    }
+
+    /**
+     * Uploads one decoded image band by band; registers the finished texture under {@code location}. Owns
+     * {@code image}. Render thread only.
+     */
+    private static final class TextureUpload implements StagedUploads.Job<ResourceLocation> {
+        private final ResourceLocation location;
+        private final RowBands bands;
+        private BandedTexture texture;
+        private NativeImage image;
+        private boolean failed;
+
+        TextureUpload(ResourceLocation location, NativeImage image) {
+            this.location = location;
+            this.image = image;
+            this.bands = new RowBands(image.getWidth(), image.getHeight(), BAND_PIXELS);
+        }
+
+        @Override
+        public boolean step() {
+            try {
+                if (texture == null) {
+                    texture = new BandedTexture(image.getWidth(), image.getHeight());
+                }
+                int y = bands.row();
+                texture.uploadRows(image, y, bands.take());
+            } catch (RuntimeException e) {
+                LOGGER.warn("Could not upload texture {}", location, e);
+                failed = true;
+                abort();
+                return true;
+            }
+            return bands.isDone();
+        }
+
+        @Override
+        public ResourceLocation finish() {
+            if (failed) {
+                return null;
+            }
+            closeQuietly(image); // fully on the GPU: the CPU copy is not needed (DynamicTexture would keep it)
+            image = null;
+            Minecraft.getInstance().getTextureManager().register(location, texture);
+            texture = null;
             return location;
-        } catch (RuntimeException e) {
-            LOGGER.warn("bbmodel '{}': could not upload texture {}", id, index, e);
+        }
+
+        @Override
+        public void abort() {
             closeQuietly(image);
-            return null;
+            image = null;
+            if (texture != null) {
+                texture.close();
+                texture = null;
+            }
+        }
+    }
+
+    /**
+     * A texture whose storage is allocated up front ({@code glTexImage2D} without data) and filled later in bands of
+     * rows. Nearest filtering, repeat wrapping and no mipmaps, like {@link DynamicTexture}.
+     */
+    private static final class BandedTexture extends AbstractTexture {
+        BandedTexture(int width, int height) {
+            TextureUtil.prepareImage(getId(), width, height);
+        }
+
+        /** Copies rows {@code [y, y + rows)} of {@code image} (same size as the texture) to the same rows on the GPU. */
+        void uploadRows(NativeImage image, int y, int rows) {
+            bind();
+            image.upload(0, 0, y, 0, y, image.getWidth(), rows, false, false, false, false);
+        }
+
+        @Override
+        public void load(ResourceManager resourceManager) {
+        }
+
+        @Override
+        public void close() {
+            releaseId();
         }
     }
 
