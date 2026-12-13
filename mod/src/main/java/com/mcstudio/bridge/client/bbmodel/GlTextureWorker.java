@@ -5,12 +5,15 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWNativeWin32;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GLCapabilities;
+import org.lwjgl.system.Platform;
+import org.lwjgl.system.windows.User32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,9 +92,35 @@ public final class GlTextureWorker {
         if (window == 0) {
             return null;
         }
+        keepOffTaskbar(window);
         GlTextureWorker worker = new GlTextureWorker(window);
         worker.thread.start();
         return worker;
+    }
+
+    /**
+     * The window is created hidden and never shown, and taskbars, docks and Alt+Tab list only shown windows. As a
+     * second guard it is hidden again if anything made it visible, and on Windows marked a tool window
+     * ({@code WS_EX_TOOLWINDOW}, without {@code WS_EX_APPWINDOW}), which Windows never puts on the taskbar or in
+     * Alt+Tab even when shown. Main thread.
+     */
+    static void keepOffTaskbar(long window) {
+        if (GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_VISIBLE) != GLFW.GLFW_FALSE) {
+            GLFW.glfwHideWindow(window);
+        }
+        if (Platform.get() != Platform.WINDOWS) {
+            return;
+        }
+        try {
+            long hwnd = GLFWNativeWin32.glfwGetWin32Window(window);
+            if (hwnd != 0) {
+                long style = User32.GetWindowLongPtr(hwnd, User32.GWL_EXSTYLE);
+                User32.SetWindowLongPtr(hwnd, User32.GWL_EXSTYLE,
+                        (style | User32.WS_EX_TOOLWINDOW) & ~(long) User32.WS_EX_APPWINDOW);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            LOGGER.debug("Could not mark the texture upload window as a tool window", e);
+        }
     }
 
     public State state() {
