@@ -43,5 +43,5 @@ Java(`mod/.../client/bbmodel/`)와 TypeScript(`web/src/bbmodel/`) 구현이 지�
 
 큐브, outliner 그룹 트리(Blockbench 4의 인라인 그룹과 5의 최상위 `groups`), 내장 Base64 PNG 텍스처만 읽습니다.
 
-모드 쪽 로딩(`BbModelLibrary`): 파일 읽기·파싱·메쉬 굽기·PNG 디코드(`DecodedImage`, stb_image)는 백그라운드 스레드에서 합니다. GPU 업로드는 `GlTextureWorker`가 게임 창과 객체를 공유하는 숨은 창(GL 컨텍스트)을 만들어 전용 스레드에서 `glTexImage2D`(할당+복사) 후 펜스를 걸고, 렌더 스레드는 `glClientWaitSync(timeout 0)`로 완료만 확인해 `TextureManager`에 등록합니다. 공유 컨텍스트를 못 만들면 렌더 스레드에서 프레임당 약 2 ms 예산으로 저장 공간을 잡고 행 단위 띠(최대 256K 픽셀)로 `glTexSubImage2D` 합니다. 어느 경로든 다 올라간 뒤에 등록하고 CPU 쪽 픽셀은 해제합니다. 버전마다 텍스처 위치가 달라(`mcstudio_bridge:bbmodel/<id>/<세대>/<번호>`) 새 버전이 다 올라갈 때까지 이전 버전이 온전히 보입니다. 64 KiB보다 큰 PNG도 읽습니다.
+모드 쪽 로딩(`BbModelLibrary`): 파일 읽기·파싱·메쉬 굽기·PNG 디코드(`DecodedImage`, stb_image)는 백그라운드 스레드에서 합니다. GPU 업로드는 `GlTextureWorker`가 게임 창과 객체를 공유하는 숨은 창(GL 컨텍스트)을 타이틀 화면에서 미리 만들어(타이틀 화면을 건너뛰면 첫 모델 로드 때) 전용 스레드에서 `glTexImage2D`(할당+복사) 후 펜스를 걸고, 렌더 스레드는 `glClientWaitSync(timeout 0)`로 완료만 확인해 `TextureManager`에 등록합니다. 공유 컨텍스트를 못 만들면 렌더 스레드에서 프레임당 약 2 ms 예산으로 저장 공간을 잡고 행 단위 띠(최대 256K 픽셀)로 `glTexSubImage2D` 합니다. 어느 경로든 다 올라간 뒤에 등록하고 CPU 쪽 픽셀은 해제합니다. 버전마다 텍스처 위치가 달라(`mcstudio_bridge:bbmodel/<id>/<세대>/<번호>`) 새 버전이 다 올라갈 때까지 이전 버전이 온전히 보입니다. 64 KiB보다 큰 PNG도 읽습니다.
 메쉬, 로케이터, 애니메이션, `visibility: false` 항목은 무시합니다.

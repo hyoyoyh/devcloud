@@ -26,6 +26,7 @@ import com.mojang.logging.LogUtils;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -46,7 +47,7 @@ import net.neoforged.neoforge.event.GameShuttingDownEvent;
  * <li>background ({@link Util#backgroundExecutor()}): read + parse + bake the file, and decode every texture PNG into a
  * {@link DecodedImage};</li>
  * <li>GPU upload, preferably on {@link GlTextureWorker} ({@code mcsb-texture-upload}, a hidden GL context shared with
- * the game's): storage allocation and pixel copy both happen there; the render thread only polls each texture's fence
+ * the game's, created ahead of time on the title screen): storage allocation and pixel copy both happen there; the render thread only polls each texture's fence
  * at the end of a frame ({@link #onFramePost}) and registers it with the {@code TextureManager}.</li>
  * <li>Fallback when no shared context can be made (or {@code -Dmcsb.sharedGlUpload=false}): the render thread
  * uploads within {@link #UPLOAD_BUDGET_NANOS} per frame (at least one step), allocating each texture's storage once
@@ -257,9 +258,18 @@ public final class BbModelLibrary {
         }
     }
 
-    /** Advances texture uploads and swaps in models whose textures are all up. */
+    /**
+     * Advances texture uploads and swaps in models whose textures are all up. Also starts the upload thread on the
+     * title screen, so creating its hidden window (a one-off main-thread cost) doesn't hitch the first model load.
+     */
     @SubscribeEvent
     public static void onFramePost(RenderFrameEvent.Post event) {
+        if (!workerTried) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.screen instanceof TitleScreen && mc.getOverlay() == null) {
+                startWorker("title screen");
+            }
+        }
         long deadline = System.nanoTime() + UPLOAD_BUDGET_NANOS;
         boolean first = true;
         for (Entry entry : ENTRIES.values()) {
@@ -291,15 +301,8 @@ public final class BbModelLibrary {
 
     /** @return the batch for {@code staging}, or {@code null} to wait a frame while the upload thread starts */
     private static TextureBatch startBatch(String id, Staging staging) {
-        if (!workerTried) {
-            workerTried = true;
-            if (Boolean.parseBoolean(System.getProperty("mcsb.sharedGlUpload", "true"))) {
-                worker = GlTextureWorker.start(Minecraft.getInstance().getWindow().getWindow());
-            }
-            if (worker == null) {
-                LOGGER.info("bbmodel textures upload on the render thread (in bands, {} ms per frame)",
-                        UPLOAD_BUDGET_NANOS / 1_000_000.0);
-            }
+        if (!workerTried) { // title screen skipped (quick play, menu mods): start it now
+            startWorker("first model load");
         }
         GlTextureWorker w = worker;
         if (w != null) {
@@ -317,6 +320,21 @@ public final class BbModelLibrary {
             }
         }
         return new BandedBatch(id, staging.generation, staging.images);
+    }
+
+    /** Creates the upload thread's hidden window and starts it, once. Render (main) thread only. */
+    private static void startWorker(String when) {
+        workerTried = true;
+        if (Boolean.parseBoolean(System.getProperty("mcsb.sharedGlUpload", "true"))) {
+            long started = System.nanoTime();
+            worker = GlTextureWorker.start(Minecraft.getInstance().getWindow().getWindow());
+            LOGGER.debug("Texture upload context created on {} in {} ms", when,
+                    (System.nanoTime() - started) / 1_000_000.0);
+        }
+        if (worker == null) {
+            LOGGER.info("bbmodel textures upload on the render thread (in bands, {} ms per frame)",
+                    UPLOAD_BUDGET_NANOS / 1_000_000.0);
+        }
     }
 
     @SubscribeEvent
