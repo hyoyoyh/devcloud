@@ -190,7 +190,7 @@
 - 다른 생물에 `player` 모델을 적용하면 휴머노이드(스킨)로 그려짐. 바닐라 모델 그대로 본을 움직이는 기능은 없음(Mixin 필요)
 
 ## 3. 바로 진행해야 할 다음 개발 일정 (Next Actions)
-1. **F7 팔다리 녹화 게임 안 확인 (최우선)**: PC에서 `git pull`(브랜치 `claude/trusting-mayer-pz86ez`) → `cd mod && ./gradlew runClient`, `cd web && npm run dev`(또는 데스크톱 앱). 모델 모드에서 액터 선택 → F7 → 걷기·뛰기·웅크리기·공격·활 당기기·방패 들기 → F7 종료. 확인할 것: 녹화 중 선택 모델이 안 보임, 종료 후 다시 보임, 재생 시 팔다리가 내 동작과 같음, 설정에서 Fix한 부위는 키가 없음, 10초 녹화가 타임라인에서도 10초. `player` 액터와 휴머노이드 `.bbmodel` 액터 둘 다
+1. **F7 팔다리 녹화 게임 안 확인 (최우선)**: PC에서 `git pull`(브랜치 `feature/phase1-bridge-core`, `claude/trusting-mayer-pz86ez`와 같은 커밋으로 fast-forward 푸시함) → `cd mod && ./gradlew runClient`, `cd web && npm run dev`(또는 데스크톱 앱). 모델 모드에서 액터 선택 → F7 → 걷기·뛰기·웅크리기·공격·활 당기기·방패 들기 → F7 종료. 확인할 것: 녹화 중 선택 모델이 안 보임, 종료 후 다시 보임, 재생 시 팔다리가 내 동작과 같음, 설정에서 Fix한 부위는 키가 없음, 10초 녹화가 타임라인에서도 10초. `player` 액터와 휴머노이드 `.bbmodel` 액터 둘 다
 2. **실환경 종합 검증 (셰이더 + 테스트 스킨 `.bbmodel` + 인게임 AR 관절 조작 + 영상 익스포트)**: 최신 jar 적용 후 PIP 미러 → F9 두 번 → WORLD 모드 경로 추종, 청크 깜빡임·FPS. Sodium / Iris(셰이더 on·off) / Fabulous 반복. 공유 GL 텍스처 업로드 로그 `Texture uploads run on a shared GL context`와 `mod\tools\check-upload-window.ps1` PASS도 함께
 3. 병합으로 빠진 이전 웹 수정(2절) 중 새 UI에 여전히 필요한 것 다시 적용
 4. **Tauri 데스크톱 실환경 확인**: `npm --prefix desktop run dev`로 데스크톱 창·PIP 오버레이·글로벌 단축키·파일 감시·모드 `.jar` 도우미 동작
