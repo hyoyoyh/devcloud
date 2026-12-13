@@ -4,8 +4,6 @@ import { PROJECT_EXT } from '../project/project';
 interface Props {
   name: string;
   busy: boolean;
-  /** Keys or camera keys changed since the last save / open (a reload would lose them). */
-  unsaved: boolean;
   message: { ok: boolean; text: string } | null;
   onName: (name: string) => void;
   onSave: () => void;

@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useRef } from 'react';
 import { CAMERA_TRACK, findCameraKey, type CameraTrack } from '../timeline/camera';
 import { findKey, MAX_LENGTH, type BezierHandles, type Interp, type Timeline as TimelineData } from '../timeline/model';
 import { BezierEditor } from './BezierEditor';
@@ -39,46 +39,12 @@ export function Timeline(p: Props) {
   const { timeline, frame } = p;
   const ruler = useRef<HTMLDivElement>(null);
   const keyDrag = useRef<KeyRef | null>(null);
-  const live = useRef(p);
-  live.current = p;
 
-  const h = useMemo<RowHandlers>(() => {
-    const frameAt = (clientX: number): number => {
-      const rect = ruler.current?.getBoundingClientRect();
-      if (!rect || rect.width === 0) return 0;
-      return Math.round(((clientX - rect.left) / rect.width) * live.current.timeline.length);
-    };
-    return {
-      scrub(e) {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        live.current.onSeek(frameAt(e.clientX));
-      },
-      scrubMove(e) {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) live.current.onSeek(frameAt(e.clientX));
-      },
-      keyDown: (bone, kf) => (e) => {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        keyDrag.current = { bone, frame: kf };
-        if (bone !== CAMERA_TRACK) live.current.onSelectBone(bone);
-        live.current.onSelectKey({ bone, frame: kf });
-        live.current.onSeek(kf);
-      },
-      keyMove(e) {
-        const k = keyDrag.current;
-        if (!k || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        const { timeline: tl, camera } = live.current;
-        const to = Math.max(0, Math.min(tl.length, frameAt(e.clientX)));
-        // Never drop a key on top of another one: that would silently delete it.
-        if (to === k.frame || keyAt(tl, camera, k.bone, to)) return;
-        live.current.onMoveKey(k, to);
-        keyDrag.current = { bone: k.bone, frame: to };
-      },
-      keyUp() {
-        keyDrag.current = null;
-      },
-    };
-  }, []);
+  const frameAt = (clientX: number): number => {
+    const rect = ruler.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return 0;
+    return Math.round(((clientX - rect.left) / rect.width) * timeline.length);
+  };
 
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -114,6 +80,9 @@ export function Timeline(p: Props) {
   const sel = p.selectedKey ? keyAt(p.selectedKey.bone, p.selectedKey.frame) : undefined;
   const cameraSelected = p.selectedKey?.bone === CAMERA_TRACK;
   const hasKeyHere = findKey(timeline, p.bone, Math.round(frame)) !== undefined;
+  const ticks: number[] = [];
+  const step = timeline.length > 600 ? 100 : timeline.length > 240 ? 30 : timeline.length > 60 ? 10 : 5;
+  for (let f = 0; f <= timeline.length; f += step) ticks.push(f);
 
   return (
     <section className="pane pane-timeline" data-testid="timeline">
@@ -158,7 +127,7 @@ export function Timeline(p: Props) {
             min={1}
             max={MAX_LENGTH}
             value={timeline.length}
-            onCommit={p.onLength}
+            onChange={(e) => p.onLength(Number(e.target.value))}
           />
         </label>
         <label className="field-inline">

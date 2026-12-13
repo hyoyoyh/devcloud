@@ -209,7 +209,7 @@ export class BridgeClient {
   sendBones(target: Target, bones: ReadonlyArray<readonly [string, Bone]>): boolean {
     if (!this.isOpen()) return false;
     if (this.ws && this.ws.bufferedAmount > MAX_BUFFERED_BYTES) {
-      this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
+      this.dropped++;
       return false;
     }
     // The mod rejects packets with more than 64 bones; large rigs are split (each part is a partial update).
@@ -328,7 +328,7 @@ export class BridgeClient {
       void sendNativeBridgeFrame(this.channelName, frame, dropIfFull)
         .then((sent) => {
           if (!sent && dropIfFull) {
-            this.update({ droppedFrames: this.snapshot.droppedFrames + 1 });
+            this.dropped++;
           }
         })
         .catch(() => {});
@@ -359,13 +359,18 @@ export class BridgeClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
-    ws.onopen = () => this.handleConnected();
+    // Every handler ignores a socket that is no longer this.ws (stopped, or replaced after a reconnect): a late event
+    // from an old socket must not touch the current connection's timers or state.
+    ws.onopen = () => {
+      if (this.ws === ws) this.handleConnected();
+    };
     ws.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
-      if (typeof event.data === 'string') return;
+      if (this.ws !== ws || typeof event.data === 'string') return;
       this.handleBinaryPayload(event.data);
     };
     ws.onclose = () => {
-      if (this.ws !== ws) return; // superseded or stopped
+      if (this.ws !== ws) return; // superseded or stopped: its timers were already cleared
+      clearInterval(this.pingTimer);
       this.ws = null;
       this.handleDisconnected();
     };
@@ -415,7 +420,8 @@ export class BridgeClient {
 
   private handleConnected(): void {
     this.reconnectDelay = RECONNECT_MIN_MS;
-    this.update({ state: 'open', lastError: null });
+    // lastError is kept until WELCOME: a PROTOCOL_MISMATCH would otherwise flash away on every reconnect attempt.
+    this.update({ state: 'open' });
     this.transmit(encodeHello(isTauriRuntime() ? 'mcstudio-desktop' : 'mcstudio-web'), false);
     this.sendPing();
     clearInterval(this.pingTimer);
@@ -434,7 +440,7 @@ export class BridgeClient {
     }
     switch (packet.type) {
       case 'welcome':
-        this.update({ welcome: packet });
+        this.update({ welcome: packet, lastError: null });
         break;
       case 'pong':
         this.update({ rttMs: performance.now() - packet.clientTime });
